@@ -2,7 +2,12 @@ package io.jenkins.plugins.auditlogger;
 
 import java.lang.reflect.Method;
 import java.security.Principal;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -399,14 +404,19 @@ public class AuditSaveableListener extends SaveableListener {
             // Try to identify which specific credential was updated by comparing hashes.
             if (added.isEmpty() && removed.isEmpty()) {
                 Set<String> changedCreds = detectModifiedCredentials(currentHashes, previousHashes);
-                if (changedCreds.isEmpty() && !previousHashes.isEmpty()) {
+                if (changedCreds.isEmpty() && previousHashes != null && !previousHashes.isEmpty()) {
                     // Hashes matched — no actual content change detected, skip logging
                     LOGGER.log(Level.FINE, "Credential store saved but no content changes detected");
                     return;
                 }
                 if (changedCreds.isEmpty()) {
-                    // No previous hashes to compare — fallback to log all
-                    changedCreds = currentIds;
+                    String targetFromUri = extractCredentialIdFromUri(currentRequestUri(), currentIds);
+                    if (targetFromUri != null) {
+                        changedCreds = Collections.singleton(targetFromUri);
+                    } else {
+                        // No previous hashes or request URI match to narrow down — fallback to log all
+                        changedCreds = currentIds;
+                    }
                 }
                 for (String credId : changedCreds) {
                     String actionName = "CREDENTIAL_UPDATED";
@@ -429,53 +439,93 @@ public class AuditSaveableListener extends SaveableListener {
         }
     }
 
+    private static String extractCredentialIdFromUri(String uri, Set<String> currentIds) {
+        if (uri == null || uri.isEmpty() || currentIds == null || currentIds.isEmpty()) {
+            return null;
+        }
+        for (String id : currentIds) {
+            if (uri.contains("/credential/" + id + "/") || uri.endsWith("/credential/" + id)) {
+                return id;
+            }
+        }
+        return null;
+    }
+
     private static Set<String> extractCredentialIdSet(Saveable o) {
         Set<String> ids = new HashSet<>();
-        try {
-            boolean found = false;
-            for (Method m : o.getClass().getMethods()) {
-                if ("getDomainCredentialsMap".equals(m.getName()) && m.getParameterCount() == 0) {
-                    Object domainMap = m.invoke(o);
-                    if (domainMap instanceof Iterable) {
-                        for (Object domainCreds : (Iterable<?>) domainMap) {
-                            extractCredentialIdsFromContainer(domainCreds, ids);
-                        }
-                    } else if (domainMap instanceof java.util.Map) {
-                        for (Object value : ((java.util.Map<?, ?>) domainMap).values()) {
-                            if (value instanceof Iterable) {
-                                for (Object cred : (Iterable<?>) value) {
-                                    String id = extractCredentialId(cred);
-                                    if (id != null) ids.add(id);
-                                }
-                            }
-                        }
-                    }
-                    found = true;
-                    break;
-                }
+        for (Object cred : extractAllCredentialObjects(o)) {
+            String id = extractCredentialId(cred);
+            if (id != null) {
+                ids.add(id);
             }
-
-            if (!found) {
-                for (Method m : o.getClass().getMethods()) {
-                    if ("getCredentials".equals(m.getName()) && m.getParameterCount() == 0) {
-                        Object creds = m.invoke(o);
-                        if (creds instanceof Iterable) {
-                            for (Object cred : (Iterable<?>) creds) {
-                                String id = extractCredentialId(cred);
-                                if (id != null) ids.add(id);
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        } catch (ReflectiveOperationException | RuntimeException e) {
-            LOGGER.log(Level.FINE, "Error extracting credential IDs via reflection", e);
         }
         return ids;
     }
 
-    private static void extractCredentialIdsFromContainer(Object domainCreds, Set<String> ids) {
+    private static List<Object> extractAllCredentialObjects(Saveable o) {
+        List<Object> result = new ArrayList<>();
+        if (o == null) {
+            return result;
+        }
+        try {
+            // 1. Try getDomainCredentialsMap() (Map<Domain, List<Credentials>> or Iterable<DomainCredentials>)
+            for (Method m : o.getClass().getMethods()) {
+                if ("getDomainCredentialsMap".equals(m.getName()) && m.getParameterCount() == 0) {
+                    Object domainMap = m.invoke(o);
+                    if (domainMap instanceof Map) {
+                        for (Object value : ((Map<?, ?>) domainMap).values()) {
+                            if (value instanceof Iterable) {
+                                for (Object cred : (Iterable<?>) value) {
+                                    if (cred != null) {
+                                        result.add(cred);
+                                    }
+                                }
+                            }
+                        }
+                        return result;
+                    } else if (domainMap instanceof Iterable) {
+                        for (Object domainCreds : (Iterable<?>) domainMap) {
+                            extractCredentialsFromContainer(domainCreds, result);
+                        }
+                        return result;
+                    }
+                }
+            }
+
+            // 2. Fallback: try getCredentials() directly
+            for (Method m : o.getClass().getMethods()) {
+                if ("getCredentials".equals(m.getName()) && m.getParameterCount() == 0) {
+                    Object creds = m.invoke(o);
+                    if (creds instanceof Iterable) {
+                        for (Object cred : (Iterable<?>) creds) {
+                            if (cred != null) {
+                                result.add(cred);
+                            }
+                        }
+                        return result;
+                    }
+                }
+            }
+
+            // 3. Fallback: try getDomainCredentials()
+            for (Method m : o.getClass().getMethods()) {
+                if ("getDomainCredentials".equals(m.getName()) && m.getParameterCount() == 0) {
+                    Object domainCredsList = m.invoke(o);
+                    if (domainCredsList instanceof Iterable) {
+                        for (Object domainCreds : (Iterable<?>) domainCredsList) {
+                            extractCredentialsFromContainer(domainCreds, result);
+                        }
+                        return result;
+                    }
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOGGER.log(Level.FINE, "Error extracting credential objects via reflection", e);
+        }
+        return result;
+    }
+
+    private static void extractCredentialsFromContainer(Object domainCreds, List<Object> result) {
         if (domainCreds == null) return;
         try {
             for (Method m : domainCreds.getClass().getMethods()) {
@@ -483,8 +533,9 @@ public class AuditSaveableListener extends SaveableListener {
                     Object creds = m.invoke(domainCreds);
                     if (creds instanceof Iterable) {
                         for (Object cred : (Iterable<?>) creds) {
-                            String id = extractCredentialId(cred);
-                            if (id != null) ids.add(id);
+                            if (cred != null) {
+                                result.add(cred);
+                            }
                         }
                     }
                     break;
@@ -507,11 +558,11 @@ public class AuditSaveableListener extends SaveableListener {
     private static Map<String, Integer> extractCredentialHashes(Saveable o) {
         Map<String, Integer> hashes = new ConcurrentHashMap<>();
         try {
-            Set<String> ids = extractCredentialIdSet(o);
-            for (String id : ids) {
-                Object credObj = findCredentialObjectById(o, id);
-                if (credObj != null) {
-                    hashes.put(id, computeCredentialHash(credObj));
+            for (Object credObj : extractAllCredentialObjects(o)) {
+                String id = extractCredentialId(credObj);
+                if (id != null) {
+                    int hash = computeCredentialHash(credObj);
+                    hashes.merge(id, hash, (existing, addedHash) -> 31 * existing + addedHash);
                 }
             }
         } catch (RuntimeException e) {
@@ -521,37 +572,12 @@ public class AuditSaveableListener extends SaveableListener {
     }
 
     private static Object findCredentialObjectById(Saveable o, String targetId) {
-        try {
-            for (Method m : o.getClass().getMethods()) {
-                if ("getDomainCredentialsMap".equals(m.getName()) && m.getParameterCount() == 0) {
-                    Object domainMap = m.invoke(o);
-                    if (domainMap instanceof Iterable) {
-                        for (Object domainCreds : (Iterable<?>) domainMap) {
-                            Object found = findCredInContainer(domainCreds, targetId);
-                            if (found != null) return found;
-                        }
-                    }
-                }
+        if (targetId == null) return null;
+        for (Object cred : extractAllCredentialObjects(o)) {
+            if (targetId.equals(extractCredentialId(cred))) {
+                return cred;
             }
-        } catch (ReflectiveOperationException | RuntimeException ignored) {}
-        return null;
-    }
-
-    private static Object findCredInContainer(Object domainCreds, String targetId) {
-        if (domainCreds == null) return null;
-        try {
-            for (Method m : domainCreds.getClass().getMethods()) {
-                if ("getCredentials".equals(m.getName()) && m.getParameterCount() == 0) {
-                    Object creds = m.invoke(domainCreds);
-                    if (creds instanceof Iterable) {
-                        for (Object cred : (Iterable<?>) creds) {
-                            String id = extractCredentialId(cred);
-                            if (targetId.equals(id)) return cred;
-                        }
-                    }
-                }
-            }
-        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
         return null;
     }
 
@@ -559,20 +585,40 @@ public class AuditSaveableListener extends SaveableListener {
         if (cred == null) return 0;
         int result = 17;
         try {
-            for (Method m : cred.getClass().getMethods()) {
-                String name = m.getName();
-                if ((name.startsWith("get") || name.startsWith("is"))
-                        && m.getParameterCount() == 0
-                        && !name.equals("getClass")
-                        && !name.equals("getDescriptor")) {
-                    try {
-                        Object val = m.invoke(cred);
-                        result = 31 * result + (val != null ? val.hashCode() : 0);
-                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+            Method[] methods = cred.getClass().getMethods();
+            Arrays.sort(methods, Comparator.comparing(Method::getName)
+                    .thenComparing(m -> m.getReturnType().getName()));
+            for (Method m : methods) {
+                if (m.isBridge() || m.getParameterCount() != 0) {
+                    continue;
                 }
+                String name = m.getName();
+                if (!(name.startsWith("get") || name.startsWith("is"))
+                        || name.equals("getClass")
+                        || name.equals("getDescriptor")) {
+                    continue;
+                }
+                Class<?> returnType = m.getReturnType();
+                if (java.io.InputStream.class.isAssignableFrom(returnType)
+                        || java.security.KeyStore.class.isAssignableFrom(returnType)
+                        || hudson.model.Descriptor.class.isAssignableFrom(returnType)) {
+                    continue;
+                }
+                try {
+                    Object val = m.invoke(cred);
+                    result = 31 * result + hashAttributeValue(val);
+                } catch (ReflectiveOperationException | RuntimeException ignored) {}
             }
         } catch (RuntimeException ignored) {}
         return result;
+    }
+
+    private static int hashAttributeValue(Object val) {
+        if (val == null) return 0;
+        if (val instanceof byte[]) return Arrays.hashCode((byte[]) val);
+        if (val instanceof char[]) return Arrays.hashCode((char[]) val);
+        if (val instanceof Object[]) return Arrays.deepHashCode((Object[]) val);
+        return val.hashCode();
     }
 
     static void primeCredentialSnapshot(Saveable o) {

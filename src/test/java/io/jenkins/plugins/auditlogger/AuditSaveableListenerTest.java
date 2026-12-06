@@ -1,5 +1,10 @@
 package io.jenkins.plugins.auditlogger;
 
+import com.cloudbees.plugins.credentials.Credentials;
+import com.cloudbees.plugins.credentials.CredentialsScope;
+import com.cloudbees.plugins.credentials.SystemCredentialsProvider;
+import com.cloudbees.plugins.credentials.domains.Domain;
+import com.cloudbees.plugins.credentials.impl.UsernamePasswordCredentialsImpl;
 import hudson.model.FreeStyleProject;
 import hudson.model.Saveable;
 import hudson.model.User;
@@ -7,6 +12,8 @@ import hudson.slaves.DumbSlave;
 import hudson.slaves.JNLPLauncher;
 import hudson.slaves.RetentionStrategy;
 import io.jenkins.plugins.thememanager.ThemeUserProperty;
+import org.jenkinsci.plugins.plaincredentials.impl.StringCredentialsImpl;
+import hudson.util.Secret;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,8 +26,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -51,10 +60,11 @@ class AuditSaveableListenerTest {
         startupTimeField.setAccessible(true);
         startupTimeField.set(null, 1L);
         StartupPhaseManager.resetRecentLogsForTests();
+        clearCredentialCaches();
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
         RequestHolder.clear();
         SecurityContextHolder.clearContext();
         try {
@@ -64,6 +74,17 @@ class AuditSaveableListenerTest {
         }
         AuditLogStorage.clearInstance();
         StartupPhaseManager.resetRecentLogsForTests();
+        clearCredentialCaches();
+    }
+
+    private static void clearCredentialCaches() throws Exception {
+        Field cacheField = AuditSaveableListener.class.getDeclaredField("credentialCache");
+        cacheField.setAccessible(true);
+        ((Map<?, ?>) cacheField.get(null)).clear();
+
+        Field hashCacheField = AuditSaveableListener.class.getDeclaredField("credentialHashCache");
+        hashCacheField.setAccessible(true);
+        ((Map<?, ?>) hashCacheField.get(null)).clear();
     }
 
     @Test
@@ -305,5 +326,130 @@ class AuditSaveableListenerTest {
                 assertDoesNotThrow(() -> assertFalse((Boolean) method.invoke(null, (Object) null)));
             }
         }
+    }
+
+    @Test
+    void testOnlyModifiedCredentialIsLoggedWhenSingleCredentialUpdated(JenkinsRule j) throws Exception {
+        RequestHolder.setAuthenticatedUser("admin");
+        AuditLoggerConfiguration.get().setEnableCredentialEvents(true);
+
+        SystemCredentialsProvider provider = SystemCredentialsProvider.getInstance();
+        List<Credentials> creds = new ArrayList<>();
+        creds.add(new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-alpha", "Alpha cred", "user1", "pass1"));
+        creds.add(new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-beta", "Beta cred", "user2", "pass2"));
+        creds.add(new StringCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-gamma", "Gamma secret", Secret.fromString("secret-token-1")));
+        creds.add(new org.jenkinsci.plugins.plaincredentials.impl.FileCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-file", "Secret file", "key.txt",
+                com.cloudbees.plugins.credentials.SecretBytes.fromBytes("file-data".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+
+        provider.getDomainCredentialsMap().put(Domain.global(), creds);
+        AuditSaveableListener.primeCredentialSnapshot(provider);
+
+        // Saving without modifying any credential should produce zero update logs
+        listener.onChange(provider, null);
+        List<AuditLogEntry> noChangeEntries = AuditLogStorage.getInstance().getAllEntries().stream()
+                .filter(e -> "CREDENTIAL_UPDATED".equals(e.getAction()))
+                .toList();
+        assertTrue(noChangeEntries.isEmpty(), "Saving without changes must not log updates");
+
+        // Now modify ONLY cred-beta (change password) while keeping all others intact
+        List<Credentials> updatedList = new ArrayList<>(provider.getDomainCredentialsMap().get(Domain.global()));
+        updatedList.set(1, new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-beta", "Beta cred", "user2", "new-pass2"));
+        provider.getDomainCredentialsMap().put(Domain.global(), updatedList);
+
+        listener.onChange(provider, null);
+
+        List<AuditLogEntry> updateEntries = AuditLogStorage.getInstance().getAllEntries().stream()
+                .filter(e -> "CREDENTIAL_UPDATED".equals(e.getAction()))
+                .toList();
+        assertEquals(1, updateEntries.size(), "Only the single modified credential should be logged as updated");
+        assertEquals("cred-beta", updateEntries.get(0).getTarget());
+        assertEquals("admin", updateEntries.get(0).getUsername());
+        assertEquals("MEDIUM", updateEntries.get(0).getSeverity());
+    }
+
+    @Test
+    void testCredentialCreatedAndDeletedLoggedIndividually(JenkinsRule j) throws Exception {
+        RequestHolder.setAuthenticatedUser("admin");
+        AuditLoggerConfiguration.get().setEnableCredentialEvents(true);
+
+        SystemCredentialsProvider provider = SystemCredentialsProvider.getInstance();
+        List<Credentials> creds = new ArrayList<>();
+        creds.add(new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-one", "First", "u1", "p1"));
+        provider.getDomainCredentialsMap().put(Domain.global(), creds);
+        AuditSaveableListener.primeCredentialSnapshot(provider);
+
+        // Add a second credential
+        List<Credentials> afterAdd = new ArrayList<>(creds);
+        afterAdd.add(new StringCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-two", "Second", Secret.fromString("val2")));
+        provider.getDomainCredentialsMap().put(Domain.global(), afterAdd);
+        listener.onChange(provider, null);
+
+        List<AuditLogEntry> createdEntries = AuditLogStorage.getInstance().getAllEntries().stream()
+                .filter(e -> "CREDENTIAL_CREATED".equals(e.getAction()))
+                .toList();
+        assertEquals(1, createdEntries.size());
+        assertEquals("cred-two", createdEntries.get(0).getTarget());
+
+        // Delete cred-one
+        List<Credentials> afterDelete = new ArrayList<>();
+        afterDelete.add(afterAdd.get(1));
+        provider.getDomainCredentialsMap().put(Domain.global(), afterDelete);
+        listener.onChange(provider, null);
+
+        List<AuditLogEntry> deletedEntries = AuditLogStorage.getInstance().getAllEntries().stream()
+                .filter(e -> "CREDENTIAL_DELETED".equals(e.getAction()))
+                .toList();
+        assertEquals(1, deletedEntries.size());
+        assertEquals("cred-one", deletedEntries.get(0).getTarget());
+    }
+
+    @Test
+    void testCredentialUpdateUriFallbackWhenNoPreviousHashes(JenkinsRule j) throws Exception {
+        RequestHolder.setAuthenticatedUser("admin");
+        AuditLoggerConfiguration.get().setEnableCredentialEvents(true);
+
+        SystemCredentialsProvider provider = SystemCredentialsProvider.getInstance();
+        List<Credentials> creds = new ArrayList<>();
+        creds.add(new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-a", "A", "u1", "p1"));
+        creds.add(new UsernamePasswordCredentialsImpl(
+                CredentialsScope.GLOBAL, "cred-b", "B", "u2", "p2"));
+        provider.getDomainCredentialsMap().put(Domain.global(), creds);
+
+        // Populate only credentialCache with no hashes (simulating missing previous hashes)
+        Field cacheField = AuditSaveableListener.class.getDeclaredField("credentialCache");
+        cacheField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, java.util.Set<String>> idCache = (Map<String, java.util.Set<String>>) cacheField.get(null);
+        idCache.put("SystemCredentialsProvider", java.util.Set.of("cred-a", "cred-b"));
+
+        HttpServletRequest req = (HttpServletRequest) Proxy.newProxyInstance(
+                HttpServletRequest.class.getClassLoader(),
+                new Class<?>[]{HttpServletRequest.class},
+                (proxy, method, args) -> {
+                    if ("getRequestURI".equals(method.getName())) {
+                        return "/manage/credentials/store/system/domain/_/credential/cred-b/updateSubmit";
+                    }
+                    if ("getRemoteUser".equals(method.getName())) {
+                        return "admin";
+                    }
+                    return null;
+                });
+        RequestHolder.set(req);
+
+        listener.onChange(provider, null);
+
+        List<AuditLogEntry> updateEntries = AuditLogStorage.getInstance().getAllEntries().stream()
+                .filter(e -> "CREDENTIAL_UPDATED".equals(e.getAction()))
+                .toList();
+        assertEquals(1, updateEntries.size(), "URI fallback should isolate the targeted credential");
+        assertEquals("cred-b", updateEntries.get(0).getTarget());
     }
 }
