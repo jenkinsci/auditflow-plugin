@@ -2,8 +2,11 @@ package io.jenkins.plugins.auditlogger;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import java.io.BufferedWriter;
 import java.io.IOException;
+import java.io.Writer;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,10 +16,12 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AuditLogStorageRotationRegressionTest {
@@ -152,6 +157,90 @@ class AuditLogStorageRotationRegressionTest {
             assertEquals(2, entries.size());
             assertEquals("SCRIPT_CONSOLE_ACCESSED", entries.get(0).getAction());
             assertEquals("SCRIPT_CONSOLE_ACCESS", entries.get(1).getAction());
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void loadEntriesFromDiskSkipsRotatedFilesOutsideDateRange() throws Exception {
+        Path tempDir = Files.createTempDirectory("auditflow-date-prune");
+        AuditLogStorage storage = newStorage();
+
+        try {
+            Path logsDir = Files.createDirectories(tempDir.resolve("auditflow-logs"));
+
+            // Out-of-range file with an entry that WOULD fall out or even contain malformed data if read:
+            // use a date far outside the requested window and put an entry whose timestamp matches window
+            // to prove file-level skipping avoided opening this file at all.
+            LocalDate oldDay = LocalDate.of(2026, 1, 5);
+            LocalDate targetDay = LocalDate.of(2026, 5, 10);
+            long startMs = targetDay.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+            long endMs = targetDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1;
+
+            writeJsonLine(logsDir.resolve("audit_" + oldDay + ".jsonl"),
+                    entry("should-be-skipped", "LOGIN", startMs + 1000));
+            writeJsonLine(logsDir.resolve("audit_" + targetDay + ".jsonl"),
+                    entry("in-range", "LOGIN", startMs + 2000));
+
+            Method loadEntries = AuditLogStorage.class.getDeclaredMethod(
+                    "loadEntriesFromDisk", java.io.File.class, String.class, String.class, Long.class, Long.class);
+            loadEntries.setAccessible(true);
+
+            List<AuditLogEntry> entries = (List<AuditLogEntry>) loadEntries.invoke(
+                    storage, logsDir.toFile(), null, null, startMs, endMs);
+
+            assertEquals(1, entries.size());
+            assertEquals("in-range", entries.get(0).getUsername());
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void oversizedRotatedSegmentSuffixDoesNotCrashListing() throws Exception {
+        Path tempDir = Files.createTempDirectory("auditflow-large-segment");
+        AuditLogStorage storage = newStorage();
+
+        try {
+            Path logsDir = Files.createDirectories(tempDir.resolve("auditflow-logs"));
+            Files.createFile(logsDir.resolve("audit_2026-05-08_999999999999.jsonl"));
+            Files.createFile(logsDir.resolve("audit_2026-05-08_1.jsonl"));
+
+            Method listFiles = AuditLogStorage.class.getDeclaredMethod("listAuditLogFiles", java.io.File.class);
+            listFiles.setAccessible(true);
+            List<java.io.File> listed = (List<java.io.File>) listFiles.invoke(storage, logsDir.toFile());
+
+            assertEquals(2, listed.size());
+            assertEquals("audit_2026-05-08_1.jsonl", listed.get(0).getName());
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    @Test
+    void closeWriterStillClosesStreamWhenFlushThrows() throws Exception {
+        AuditLogStorage storage = newStorage();
+        AtomicBoolean closed = new AtomicBoolean(false);
+        try {
+            Writer failingWriter = new Writer() {
+                @Override public void write(char[] cbuf, int off, int len) {}
+                @Override public void flush() throws IOException { throw new IOException("disk full"); }
+                @Override public void close() { closed.set(true); }
+            };
+
+            Field writerField = AuditLogStorage.class.getDeclaredField("currentWriter");
+            writerField.setAccessible(true);
+            writerField.set(storage, new BufferedWriter(failingWriter));
+
+            Method closeWriter = AuditLogStorage.class.getDeclaredMethod("closeWriter");
+            closeWriter.setAccessible(true);
+            closeWriter.invoke(storage);
+
+            assertTrue(closed.get(), "closeWriter must close the underlying stream even if flush fails");
+            assertNull(writerField.get(storage));
         } finally {
             storage.shutdown();
         }

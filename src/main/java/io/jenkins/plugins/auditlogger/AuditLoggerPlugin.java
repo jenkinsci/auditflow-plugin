@@ -54,6 +54,24 @@ public class AuditLoggerPlugin extends Plugin {
         AuditSaveableListener.primeCredentialCaches();
     }
 
+    @Initializer(after = InitMilestone.SYSTEM_CONFIG_LOADED)
+    public static void applyLoadedConfiguration() {
+        AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
+        if (config == null) {
+            return;
+        }
+        if (config.getStartupGracePeriodSeconds() > 0) {
+            StartupPhaseManager.setGracePeriodSeconds(config.getStartupGracePeriodSeconds());
+        }
+        AuditLogStorage.getInstance().onConfigurationLoaded(config);
+        LOGGER.info("Audit Logger configured after load: Auth=" + config.isEnableAuthenticationEvents()
+                + " Build=" + config.isEnableBuildEvents()
+                + " JobConfig=" + config.isEnableJobConfigEvents()
+                + " RetentionDays=" + config.getLogRetentionDays()
+                + " MaxFileSizeMB=" + config.getMaxLogFileSizeMB()
+                + " GracePeriod=" + config.getStartupGracePeriodSeconds() + "s");
+    }
+
     /**
      * Wire into Spring Security's authentication failure path.
      * Jenkins 2.x + Spring Security 6 uses NullEventPublisher, so SecurityListener

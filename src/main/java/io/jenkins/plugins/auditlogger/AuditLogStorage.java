@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -11,6 +12,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -21,11 +23,16 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.logging.Level;
@@ -60,8 +67,10 @@ public class AuditLogStorage {
     private static final String ROTATED_LOG_PREFIX = "audit_";
     private static final String LOG_FILE_EXTENSION = ".jsonl";
     private static final int MAX_ENTRIES_IN_MEMORY = 10_000;
+    private static final int MAX_QUERY_ENTRIES_IN_MEMORY = 250_000;
     private static final int DEFAULT_BATCH_SIZE = 100;
     private static final long DEFAULT_FLUSH_INTERVAL_MS = 5_000;
+    private static final long PRUNE_CHECK_INTERVAL_MS = 60_000L;
     /** Minimum pause between rotation attempts after one has failed (see {@link #rotateLogFile}). */
     private static final long ROTATION_RETRY_BACKOFF_MS = 60_000L;
     private static final int NEWLINE_BYTES = System.lineSeparator().getBytes(StandardCharsets.UTF_8).length;
@@ -86,6 +95,7 @@ public class AuditLogStorage {
     // Lock-free write queue — callers never block
     private final ConcurrentLinkedQueue<AuditLogEntry> writeQueue = new ConcurrentLinkedQueue<>();
     private final AtomicInteger writeQueueSize = new AtomicInteger(0);
+    private final AtomicBoolean urgentDrainScheduled = new AtomicBoolean(false);
 
     // Persistent writer — opened once, flushed in batches
     private volatile BufferedWriter currentWriter;
@@ -93,11 +103,16 @@ public class AuditLogStorage {
     private volatile LocalDate currentLogDate;
     private volatile long currentLogSizeBytes;
     private final Object writerLock = new Object();
+    private final Object schedulerLock = new Object();
     /** Epoch millis before which a failed rotation is not retried. Guarded by {@link #writerLock}. */
     private long rotationRetryNotBeforeMs;
+    /** Epoch millis of the last automatic retention prune check. Guarded by {@link #writerLock}. */
+    private long lastPruneCheckMs;
 
     // Async writer thread
     private final ScheduledExecutorService writerScheduler;
+    private volatile ScheduledFuture<?> periodicFlushTask;
+    private volatile long scheduledFlushIntervalMs;
     private volatile boolean shuttingDown = false;
 
     private final Gson gson = new GsonBuilder()
@@ -132,14 +147,46 @@ public class AuditLogStorage {
      */
     public void initialize() {
         ensureAuditLogsDirectoryExists();
-        pruneExpiredLogFiles(getConfigurationSafely());
+        AuditLoggerConfiguration config = getConfigurationSafely();
+        if (config != null) {
+            pruneExpiredLogFiles(config);
+        }
         loadRecentLogs();
 
-        AuditLoggerConfiguration config = getConfigurationSafely();
-        long flushMs = config != null ? config.getBatchFlushIntervalSeconds() * 1000L : DEFAULT_FLUSH_INTERVAL_MS;
-
-        writerScheduler.scheduleWithFixedDelay(this::drainWriteQueueSafely, flushMs, flushMs, TimeUnit.MILLISECONDS);
+        long flushMs = config != null ? Math.max(1000L, config.getBatchFlushIntervalSeconds() * 1000L) : DEFAULT_FLUSH_INTERVAL_MS;
+        synchronized (schedulerLock) {
+            if (!shuttingDown && !writerScheduler.isShutdown() && periodicFlushTask == null) {
+                scheduledFlushIntervalMs = flushMs;
+                periodicFlushTask = writerScheduler.scheduleWithFixedDelay(
+                        this::drainWriteQueueSafely, flushMs, flushMs, TimeUnit.MILLISECONDS);
+            }
+        }
         LOGGER.info("Audit log storage initialized (dir=" + getAuditLogsDir().getAbsolutePath() + ")");
+    }
+
+    /**
+     * Apply persisted global configuration once Jenkins reaches {@code SYSTEM_CONFIG_LOADED}.
+     * Avoids pruning archives using the 90-day fallback while {@code AuditLoggerConfiguration} is unavailable.
+     */
+    void onConfigurationLoaded(AuditLoggerConfiguration config) {
+        if (config == null || shuttingDown) {
+            return;
+        }
+        synchronized (writerLock) {
+            pruneExpiredLogFiles(config);
+            lastPruneCheckMs = System.currentTimeMillis();
+        }
+        long desiredFlushMs = Math.max(1000L, config.getBatchFlushIntervalSeconds() * 1000L);
+        synchronized (schedulerLock) {
+            if (!shuttingDown && !writerScheduler.isShutdown() && desiredFlushMs != scheduledFlushIntervalMs) {
+                if (periodicFlushTask != null) {
+                    periodicFlushTask.cancel(false);
+                }
+                scheduledFlushIntervalMs = desiredFlushMs;
+                periodicFlushTask = writerScheduler.scheduleWithFixedDelay(
+                        this::drainWriteQueueSafely, desiredFlushMs, desiredFlushMs, TimeUnit.MILLISECONDS);
+            }
+        }
     }
 
     /**
@@ -191,22 +238,23 @@ public class AuditLogStorage {
         writeQueue.offer(entry);
         int queueLen = writeQueueSize.incrementAndGet();
 
-        // If queue is large, trigger immediate drain (O(1) check)
-        if (queueLen > getBatchSize() * 2) {
-            writerScheduler.execute(this::drainWriteQueue);
+        // Coalesce high-watermark urgent drain triggers to avoid task floods under event bursts
+        if (queueLen > getBatchSize() * 2 && !writerScheduler.isShutdown()
+                && urgentDrainScheduled.compareAndSet(false, true)) {
+            try {
+                writerScheduler.execute(this::drainWriteQueueSafely);
+            } catch (RejectedExecutionException ignored) {
+                urgentDrainScheduled.set(false);
+            }
         }
     }
 
     /**
-     * Get all entries in memory (most recent MAX_ENTRIES_IN_MEMORY).
+     * Get all entries on disk (up to the query safety ceiling).
      * Returns a defensive copy.
      */
     public List<AuditLogEntry> getAllEntries() {
-        drainWriteQueue();
-        synchronized (writerLock) {
-            pruneExpiredLogFiles(getConfigurationSafely());
-            return loadEntriesFromDisk(null, null, null, null);
-        }
+        return filterEntries(null, null, null, null);
     }
 
     /** Fast existence check used by the UI to avoid loading every entry during page render. */
@@ -253,10 +301,16 @@ public class AuditLogStorage {
      */
     public List<AuditLogEntry> filterEntries(String username, String action, Long startTime, Long endTime) {
         drainWriteQueue();
+        File logsDir = getAuditLogsDir();
+        List<File> filesToRead;
         synchronized (writerLock) {
-            pruneExpiredLogFiles(getConfigurationSafely());
-            return loadEntriesFromDisk(username, action, startTime, endTime);
+            AuditLoggerConfiguration config = getConfigurationSafely();
+            if (config != null) {
+                pruneExpiredLogFilesPeriodically(config);
+            }
+            filesToRead = listAuditLogFiles(logsDir);
         }
+        return loadEntriesFromFiles(logsDir, filesToRead, username, action, startTime, endTime);
     }
 
     /**
@@ -284,18 +338,19 @@ public class AuditLogStorage {
             addEntry(e);
         }
 
-        List<AuditLogEntry> batch = new ArrayList<>();
-        AuditLogEntry entry;
-        int maxDrain = getBatchSize() * 4; // prevent starvation if queue fills faster
-        int drained = 0;
-        while ((entry = writeQueue.poll()) != null && drained < maxDrain) {
-            batch.add(entry);
-            drained++;
-        }
-        writeQueueSize.addAndGet(-drained);
-        if (batch.isEmpty()) return;
-
         synchronized (writerLock) {
+            urgentDrainScheduled.set(false);
+            List<AuditLogEntry> batch = new ArrayList<>();
+            AuditLogEntry entry;
+            int maxDrain = getBatchSize() * 4; // prevent starvation if queue fills faster
+            int drained = 0;
+            while ((entry = writeQueue.poll()) != null && drained < maxDrain) {
+                batch.add(entry);
+                drained++;
+            }
+            writeQueueSize.addAndGet(-drained);
+            if (batch.isEmpty()) return;
+
             try {
                 // Detect external file truncation/deletion and reopen writer
                 if (currentWriter != null && currentLogFile != null) {
@@ -314,7 +369,9 @@ public class AuditLogStorage {
                 AuditLoggerConfiguration config = getConfigurationSafely();
                 long maxSize = config != null ? config.getMaxLogFileSizeBytes() : 50L * 1024 * 1024;
                 boolean rotationEnabled = config == null || config.isEnableLogRotation();
-                pruneExpiredLogFiles(config);
+                if (config != null) {
+                    pruneExpiredLogFilesPeriodically(config);
+                }
 
                 for (AuditLogEntry e : batch) {
                     LocalDate entryDate = toLogDate(e.getTimestamp());
@@ -390,13 +447,13 @@ public class AuditLogStorage {
     }
 
     private void closeWriter() {
-        if (currentWriter != null) {
-            try {
-                currentWriter.flush();
-                currentWriter.close();
+        BufferedWriter writer = currentWriter;
+        currentWriter = null;
+        if (writer != null) {
+            try (writer) {
+                writer.flush();
             } catch (IOException ignored) {
             }
-            currentWriter = null;
         }
     }
 
@@ -410,6 +467,8 @@ public class AuditLogStorage {
         if (currentLogFile.exists() && currentLogSizeBytes > 0L) {
             closeWriter();
             rotateLogFile(currentLogFile, currentLogDate);
+        } else {
+            currentLogDate = entryDate;
         }
         ensureWriterOpen(entryDate);
     }
@@ -541,8 +600,23 @@ public class AuditLogStorage {
     }
 
     private void pruneExpiredLogFiles(AuditLoggerConfiguration config) {
-        int retentionDays = config != null ? config.getLogRetentionDays() : 90;
+        if (config == null) {
+            return;
+        }
+        int retentionDays = config.getLogRetentionDays();
         pruneExpiredLogFiles(getAuditLogsDir(), retentionDays);
+    }
+
+    private void pruneExpiredLogFilesPeriodically(AuditLoggerConfiguration config) {
+        if (config == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastPruneCheckMs < PRUNE_CHECK_INTERVAL_MS) {
+            return;
+        }
+        lastPruneCheckMs = now;
+        pruneExpiredLogFiles(config);
     }
 
     private void pruneExpiredLogFiles(File logDirectory, int retentionDays) {
@@ -637,16 +711,26 @@ public class AuditLogStorage {
 
         Matcher matcher = ROTATED_LOG_PATTERN.matcher(name);
         if (matcher.matches()) {
-            String segment = matcher.group(2);
-            return segment == null ? 0 : Integer.parseInt(segment);
+            return parseSegmentNumber(matcher.group(2), 0);
         }
 
         Matcher legacyMatcher = LEGACY_ROTATED_LOG_PATTERN.matcher(name);
         if (legacyMatcher.matches()) {
-            return Integer.parseInt(legacyMatcher.group(2));
+            return parseSegmentNumber(legacyMatcher.group(2), Integer.MAX_VALUE - 1);
         }
 
         return Integer.MAX_VALUE - 1;
+    }
+
+    private static int parseSegmentNumber(String rawSegment, int defaultValue) {
+        if (rawSegment == null || rawSegment.isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            return Integer.parseInt(rawSegment);
+        } catch (NumberFormatException e) {
+            return Integer.MAX_VALUE - 2;
+        }
     }
 
     private List<File> listAuditLogFiles() {
@@ -670,38 +754,131 @@ public class AuditLogStorage {
         return logFiles;
     }
 
-    private List<AuditLogEntry> loadEntriesFromDisk(String username, String action, Long startTime, Long endTime) {
-        return loadEntriesFromDisk(getAuditLogsDir(), username, action, startTime, endTime);
-    }
-
     private List<AuditLogEntry> loadEntriesFromDisk(File logDirectory,
                                                     String username, String action, Long startTime, Long endTime) {
-        List<AuditLogEntry> entries = new ArrayList<>();
-        for (File file : listAuditLogFiles(logDirectory)) {
-            loadEntriesFromFile(file, entries, username, action, startTime, endTime);
+        return loadEntriesFromFiles(logDirectory, listAuditLogFiles(logDirectory), username, action, startTime, endTime);
+    }
+
+    private List<AuditLogEntry> loadEntriesFromFiles(File logDirectory,
+                                                     List<File> files,
+                                                     String username,
+                                                     String action,
+                                                     Long startTime,
+                                                     Long endTime) {
+        ArrayDeque<AuditLogEntry> bounded = new ArrayDeque<>();
+        Set<File> attempted = new HashSet<>();
+        boolean truncated = false;
+        boolean activeRotatedMidRead = false;
+
+        for (File file : files) {
+            attempted.add(file);
+            if (!shouldReadFileForRange(file, startTime, endTime)) {
+                continue;
+            }
+            FileReadStatus status = loadEntriesFromFile(
+                    file, bounded, MAX_QUERY_ENTRIES_IN_MEMORY, username, action, startTime, endTime);
+            if (status.truncated) {
+                truncated = true;
+            }
+            if (status.missing && LOG_FILE_NAME.equals(file.getName())) {
+                activeRotatedMidRead = true;
+            }
         }
+
+        // If active audit.jsonl rotated while earlier archives were being scanned, read newly created segments
+        if (activeRotatedMidRead && logDirectory != null) {
+            for (File file : listAuditLogFiles(logDirectory)) {
+                if (attempted.contains(file) || !shouldReadFileForRange(file, startTime, endTime)) {
+                    continue;
+                }
+                FileReadStatus status = loadEntriesFromFile(
+                        file, bounded, MAX_QUERY_ENTRIES_IN_MEMORY, username, action, startTime, endTime);
+                if (status.truncated) {
+                    truncated = true;
+                }
+            }
+        }
+
+        if (truncated) {
+            LOGGER.log(Level.WARNING,
+                    "Audit log query exceeded {0} matching entries; returning the most recent entries to avoid heap exhaustion",
+                    MAX_QUERY_ENTRIES_IN_MEMORY);
+        }
+
+        List<AuditLogEntry> entries = new ArrayList<>(bounded);
         entries.sort(Comparator.comparingLong(AuditLogEntry::getTimestamp));
         return entries;
     }
 
-    private void loadEntriesFromFile(File file, List<AuditLogEntry> entries,
-                                     String username, String action, Long startTime, Long endTime) {
+    private boolean shouldReadFileForRange(File file, Long startTime, Long endTime) {
+        if (file == null || (startTime == null && endTime == null)) {
+            return true;
+        }
+        String name = file.getName();
+        if (LOG_FILE_NAME.equals(name) || LEGACY_LOG_FILE_NAME.equals(name)) {
+            return true;
+        }
+        if (!ROTATED_LOG_PATTERN.matcher(name).matches()
+                && !LEGACY_ROTATED_LOG_PATTERN.matcher(name).matches()) {
+            return true;
+        }
+        LocalDate fileDate = resolveLogFileDate(file);
+        if (fileDate == null) {
+            return true;
+        }
+        if (startTime != null) {
+            LocalDate minDate = toLogDate(startTime).minusDays(1L);
+            if (fileDate.isBefore(minDate)) {
+                return false;
+            }
+        }
+        if (endTime != null) {
+            LocalDate maxDate = toLogDate(endTime).plusDays(1L);
+            if (fileDate.isAfter(maxDate)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private FileReadStatus loadEntriesFromFile(File file,
+                                             ArrayDeque<AuditLogEntry> entries,
+                                             int maxEntries,
+                                             String username,
+                                             String action,
+                                             Long startTime,
+                                             Long endTime) {
+        FileReadStatus status = new FileReadStatus();
         boolean legacy = LEGACY_LOG_FILE_NAME.equals(file.getName());
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
-                if (line.trim().isEmpty()) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty()) {
                     continue;
                 }
-                AuditLogEntry entry = legacy ? parseLegacyLine(line.trim()) : parseJsonLine(line.trim());
+                AuditLogEntry entry = legacy ? parseLegacyLine(trimmed) : parseJsonLine(trimmed);
                 if (entry != null && matchesFilters(entry, username, action, startTime, endTime)) {
-                    entries.add(entry);
+                    while (maxEntries > 0 && entries.size() >= maxEntries) {
+                        entries.removeFirst();
+                        status.truncated = true;
+                    }
+                    entries.addLast(entry);
                 }
             }
+        } catch (FileNotFoundException | NoSuchFileException e) {
+            status.missing = true;
+            LOGGER.log(Level.FINE, "Audit log file moved or missing during read: " + file.getName(), e);
         } catch (IOException e) {
             LOGGER.log(Level.WARNING, "Failed to load audit logs from " + file.getName(), e);
         }
+        return status;
+    }
+
+    private static final class FileReadStatus {
+        boolean truncated;
+        boolean missing;
     }
 
     private boolean matchesFilters(AuditLogEntry entry, String username, String action, Long startTime, Long endTime) {
@@ -758,14 +935,33 @@ public class AuditLogStorage {
 
     private void loadRecentLogs() {
         try {
-            List<AuditLogEntry> entries = loadEntriesFromDisk(null, null, null, null);
+            List<File> files = listAuditLogFiles();
+            List<AuditLogEntry> recentEntries = new ArrayList<>(MAX_ENTRIES_IN_MEMORY);
+
+            // Scan from newest file to oldest so startup stays bounded on large multi-year archives
+            for (int i = files.size() - 1; i >= 0; i--) {
+                File file = files.get(i);
+                ArrayDeque<AuditLogEntry> fileEntries = new ArrayDeque<>(MAX_ENTRIES_IN_MEMORY);
+                loadEntriesFromFile(file, fileEntries, MAX_ENTRIES_IN_MEMORY, null, null, null, null);
+                if (!fileEntries.isEmpty()) {
+                    int remaining = MAX_ENTRIES_IN_MEMORY - recentEntries.size();
+                    while (fileEntries.size() > remaining) {
+                        fileEntries.removeFirst();
+                    }
+                    recentEntries.addAll(fileEntries);
+                }
+                if (recentEntries.size() >= MAX_ENTRIES_IN_MEMORY) {
+                    break;
+                }
+            }
+
+            recentEntries.sort(Comparator.comparingLong(AuditLogEntry::getTimestamp));
 
             bufferLock.writeLock().lock();
             try {
                 memoryBuffer.clear();
-                int start = Math.max(0, entries.size() - MAX_ENTRIES_IN_MEMORY);
-                for (int i = start; i < entries.size(); i++) {
-                    memoryBuffer.addLast(entries.get(i));
+                for (AuditLogEntry entry : recentEntries) {
+                    memoryBuffer.addLast(entry);
                 }
             } finally {
                 bufferLock.writeLock().unlock();
