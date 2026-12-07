@@ -62,6 +62,8 @@ public class AuditLogStorage {
     private static final int MAX_ENTRIES_IN_MEMORY = 10_000;
     private static final int DEFAULT_BATCH_SIZE = 100;
     private static final long DEFAULT_FLUSH_INTERVAL_MS = 5_000;
+    /** Minimum pause between rotation attempts after one has failed (see {@link #rotateLogFile}). */
+    private static final long ROTATION_RETRY_BACKOFF_MS = 60_000L;
     private static final int NEWLINE_BYTES = System.lineSeparator().getBytes(StandardCharsets.UTF_8).length;
     private static final DateTimeFormatter ROTATED_LOG_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
         private static final DateTimeFormatter LEGACY_ROTATED_LOG_DATE_FORMAT = DateTimeFormatter.BASIC_ISO_DATE;
@@ -91,6 +93,8 @@ public class AuditLogStorage {
     private volatile LocalDate currentLogDate;
     private volatile long currentLogSizeBytes;
     private final Object writerLock = new Object();
+    /** Epoch millis before which a failed rotation is not retried. Guarded by {@link #writerLock}. */
+    private long rotationRetryNotBeforeMs;
 
     // Async writer thread
     private final ScheduledExecutorService writerScheduler;
@@ -134,7 +138,7 @@ public class AuditLogStorage {
         AuditLoggerConfiguration config = getConfigurationSafely();
         long flushMs = config != null ? config.getBatchFlushIntervalSeconds() * 1000L : DEFAULT_FLUSH_INTERVAL_MS;
 
-        writerScheduler.scheduleWithFixedDelay(this::drainWriteQueue, flushMs, flushMs, TimeUnit.MILLISECONDS);
+        writerScheduler.scheduleWithFixedDelay(this::drainWriteQueueSafely, flushMs, flushMs, TimeUnit.MILLISECONDS);
         LOGGER.info("Audit log storage initialized (dir=" + getAuditLogsDir().getAbsolutePath() + ")");
     }
 
@@ -256,6 +260,19 @@ public class AuditLogStorage {
     }
 
     /**
+     * Periodic entry point for the writer thread. A {@link ScheduledExecutorService} silently cancels
+     * every later run of a periodic task once one run throws, which would stop all writes (and with them
+     * size/day rotation) until Jenkins restarts, so nothing may escape from here.
+     */
+    private void drainWriteQueueSafely() {
+        try {
+            drainWriteQueue();
+        } catch (Throwable t) {
+            LOGGER.log(Level.SEVERE, "Audit log writer run failed; it will be retried on the next flush", t);
+        }
+    }
+
+    /**
      * Drain write queue and flush entries to disk in a batch.
      * Called periodically by the scheduler and on-demand when queue is large.
      */
@@ -313,7 +330,7 @@ public class AuditLogStorage {
 
                     currentLogSizeBytes += estimateSerializedSize(json);
 
-                    if (rotationEnabled && currentLogSizeBytes > maxSize) {
+                    if (rotationEnabled && currentLogSizeBytes > maxSize && !rotationBackedOff()) {
                         currentWriter.flush();
                         closeWriter();
                         rotateLogFile(currentLogFile, currentLogDate != null ? currentLogDate : entryDate);
@@ -387,7 +404,7 @@ public class AuditLogStorage {
         if (currentLogFile == null || currentLogDate == null) {
             return;
         }
-        if (!entryDate.isAfter(currentLogDate)) {
+        if (!entryDate.isAfter(currentLogDate) || rotationBackedOff()) {
             return;
         }
         if (currentLogFile.exists() && currentLogSizeBytes > 0L) {
@@ -397,6 +414,16 @@ public class AuditLogStorage {
         ensureWriterOpen(entryDate);
     }
 
+    private boolean rotationBackedOff() {
+        return System.currentTimeMillis() < rotationRetryNotBeforeMs;
+    }
+
+    /**
+     * Moves the active log to its archive name. If the move fails (for example because the directory or file
+     * is not writable), the active file simply keeps growing, so the failure is logged as a warning and
+     * rotation is retried after {@link #ROTATION_RETRY_BACKOFF_MS}. Without the pause, every entry written
+     * afterwards would close and reopen the file, retry the move and log another stack trace.
+     */
     private void rotateLogFile(File logFile, LocalDate logDate) {
         if (logFile == null || !logFile.exists() || logFile.length() == 0L) {
             currentLogDate = null;
@@ -413,8 +440,12 @@ public class AuditLogStorage {
             LOGGER.info("Rotated audit log to: " + rotated.getName());
             currentLogDate = null;
             currentLogSizeBytes = 0L;
+            rotationRetryNotBeforeMs = 0L;
         } catch (IOException e) {
-            LOGGER.log(Level.SEVERE, "Failed to rotate log file", e);
+            rotationRetryNotBeforeMs = System.currentTimeMillis() + ROTATION_RETRY_BACKOFF_MS;
+            LOGGER.log(Level.WARNING, "Failed to rotate audit log " + logFile.getAbsolutePath() + " ("
+                    + logFile.length() + " bytes); it will keep growing and rotation is retried in "
+                    + (ROTATION_RETRY_BACKOFF_MS / 1000) + "s", e);
         }
     }
 
