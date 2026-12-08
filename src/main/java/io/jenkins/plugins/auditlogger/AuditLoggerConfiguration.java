@@ -123,6 +123,9 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     private int logRetentionDays = 90;
     private int maxLogFileSizeMB = 50;
     private Boolean enableLogRotation = true;
+    /** Tracks one-time recovery from historical builds where omitting the UI checkbox persisted false. */
+    private Boolean logRotationControlRestored;
+    private transient boolean logRotationRecoveredOnLoad;
 
     // Startup
     private int startupGracePeriodSeconds = 120;
@@ -186,6 +189,13 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         if (anomalyFailedLogins == null) anomalyFailedLogins = false;
         if (enableAnomalyDetection == null) enableAnomalyDetection = true;
         if (enableAnomalyBanner == null) enableAnomalyBanner = true;
+        if (logRotationControlRestored == null) {
+            if (Boolean.FALSE.equals(enableLogRotation)) {
+                enableLogRotation = true;
+                logRotationRecoveredOnLoad = true;
+            }
+            logRotationControlRestored = true;
+        }
         if (enableLogRotation == null) enableLogRotation = true;
         if (maskTokens == null) maskTokens = true;
         if (maskEmailAddresses == null) maskEmailAddresses = false;
@@ -357,6 +367,9 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         if (json.has("maxLogFileSizeMB")) setMaxLogFileSizeMB(json.optInt("maxLogFileSizeMB", maxLogFileSizeMB));
         if (json.has("enableLogRotation")) {
             setEnableLogRotation(json.optBoolean("enableLogRotation", true));
+        } else if (req != null || json.has("logRetentionDays") || json.has("maxLogFileSizeMB")) {
+            // Checkbox omitted during a full Log Retention form submission means unchecked
+            setEnableLogRotation(false);
         } else {
             setEnableLogRotation(enableLogRotation != null ? enableLogRotation : true);
         }
@@ -828,6 +841,14 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     @DataBoundSetter
     public void setEnableLogRotation(boolean enableLogRotation) {
         this.enableLogRotation = enableLogRotation;
+        this.logRotationControlRestored = true;
+        this.logRotationRecoveredOnLoad = false;
+    }
+
+    boolean consumeLogRotationRecoveredOnLoad() {
+        boolean recovered = logRotationRecoveredOnLoad;
+        logRotationRecoveredOnLoad = false;
+        return recovered;
     }
 
 
