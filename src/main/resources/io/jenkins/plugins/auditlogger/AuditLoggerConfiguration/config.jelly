@@ -247,6 +247,10 @@
                  description="Rotate to a new audit log file after the current file reaches this size. This helps keep files manageable for backup and support tasks.">
             <f:number name="maxLogFileSizeMB" value="${descriptor.getMaxLogFileSizeMB()}"/>
         </f:entry>
+        <f:entry title="Enable automatic log rotation"
+                 description="Rotate audit.jsonl daily and split into archived segments when exceeding the max file size.">
+            <f:checkbox name="enableLogRotation" checked="${descriptor.isEnableLogRotation()}"/>
+        </f:entry>
         <f:block>
             <h4>Performance</h4>
         </f:block>

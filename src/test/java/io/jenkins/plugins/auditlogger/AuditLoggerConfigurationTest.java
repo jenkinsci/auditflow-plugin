@@ -5,6 +5,8 @@ import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
 import org.htmlunit.FailingHttpStatusCodeException;
+import org.htmlunit.html.HtmlCheckBoxInput;
+import org.htmlunit.html.HtmlForm;
 import org.htmlunit.html.HtmlPage;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.MockAuthorizationStrategy;
@@ -12,6 +14,9 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 import org.junit.jupiter.api.Test;
 import org.kohsuke.stapler.verb.GET;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -388,6 +393,62 @@ class AuditLoggerConfigurationTest {
         assertTrue(config.isEnableWebhookAlerts(), "Webhook alerts must remain enabled when valid destinations exist");
         assertTrue(config.isEnableMultiWebhook(), "Multi-webhook mode must be enabled when valid destinations exist");
         assertEquals(1, config.getWebhookEndpoints().size());
+    }
+
+    @Test
+    void testOneTimeRecoveryHealsHistoricallyDisabledLogRotationOnlyOnce(JenkinsRule j) throws Exception {
+        Path xmlPath = j.jenkins.getRootDir().toPath()
+                .resolve("io.jenkins.plugins.auditlogger.AuditLoggerConfiguration.xml");
+
+        // 1. Legacy poisoned XML (enableLogRotation=false, no logRotationControlRestored marker)
+        Files.writeString(xmlPath,
+                "<?xml version='1.1' encoding='UTF-8'?>\n"
+                        + "<io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n"
+                        + "  <maxLogFileSizeMB>25</maxLogFileSizeMB>\n"
+                        + "  <enableLogRotation>false</enableLogRotation>\n"
+                        + "</io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n",
+                StandardCharsets.UTF_8);
+
+        AuditLoggerConfiguration healed = new AuditLoggerConfiguration();
+        assertTrue(healed.isEnableLogRotation(), "Historically poisoned enableLogRotation=false must auto-heal to true");
+        assertTrue(healed.consumeLogRotationRecoveredOnLoad(), "Recovery flag should be true once on load");
+        assertFalse(healed.consumeLogRotationRecoveredOnLoad(), "Recovery flag should clear after consumption");
+        assertEquals(25, healed.getMaxLogFileSizeMB());
+
+        // 2. Explicit disable AFTER checkbox was restored (logRotationControlRestored=true) must be respected
+        healed.setEnableLogRotation(false);
+        healed.save();
+
+        AuditLoggerConfiguration reloaded = new AuditLoggerConfiguration();
+        assertFalse(reloaded.isEnableLogRotation(), "Explicit opt-out after restoration must stay disabled across restarts");
+        assertFalse(reloaded.consumeLogRotationRecoveredOnLoad());
+    }
+
+    @Test
+    void configurePageRendersAndPersistsLogRotationCheckbox(JenkinsRule j) throws Exception {
+        JenkinsRule.WebClient webClient = j.createWebClient();
+        HtmlPage page = webClient.goTo("configure");
+        assertTrue(page.getWebResponse().getContentAsString().contains("Enable automatic log rotation"));
+
+        HtmlForm form = page.getFormByName("config");
+        HtmlCheckBoxInput rotationBox = form.getInputByName("enableLogRotation");
+        assertTrue(rotationBox.isChecked(), "Auto-rotate checkbox must be checked by default");
+
+        // Uncheck and submit via UI
+        rotationBox.setChecked(false);
+        j.submit(form);
+        assertFalse(AuditLoggerConfiguration.get().isEnableLogRotation(),
+                "Unchecking Enable automatic log rotation in UI must persist false");
+
+        // Reload page, re-check and submit via UI
+        HtmlPage reload = webClient.goTo("configure");
+        HtmlForm form2 = reload.getFormByName("config");
+        HtmlCheckBoxInput rotationBox2 = form2.getInputByName("enableLogRotation");
+        assertFalse(rotationBox2.isChecked());
+        rotationBox2.setChecked(true);
+        j.submit(form2);
+        assertTrue(AuditLoggerConfiguration.get().isEnableLogRotation(),
+                "Checking Enable automatic log rotation in UI must persist true");
     }
 
     private static JSONObject findOption(JSONArray options, String id) {

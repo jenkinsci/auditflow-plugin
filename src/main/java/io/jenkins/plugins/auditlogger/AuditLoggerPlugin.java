@@ -54,6 +54,31 @@ public class AuditLoggerPlugin extends Plugin {
         AuditSaveableListener.primeCredentialCaches();
     }
 
+    @Initializer(after = InitMilestone.SYSTEM_CONFIG_LOADED)
+    public static void applyLoadedConfiguration() {
+        AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
+        if (config == null) {
+            return;
+        }
+        if (config.getStartupGracePeriodSeconds() > 0) {
+            StartupPhaseManager.setGracePeriodSeconds(config.getStartupGracePeriodSeconds());
+        }
+        if (config.consumeLogRotationRecoveredOnLoad()) {
+            LOGGER.warning("Recovered enableLogRotation=true (was persisted as false by an earlier release without a UI checkbox); saving configuration.");
+            config.save();
+        } else if (!config.isEnableLogRotation()) {
+            LOGGER.warning("AuditFlow log rotation is disabled in configuration (enableLogRotation=false); audit.jsonl will grow without size splitting or daily rollover.");
+        }
+        AuditLogStorage.getInstance().onConfigurationLoaded(config);
+        LOGGER.info("Audit Logger configured after load: Auth=" + config.isEnableAuthenticationEvents()
+                + " Build=" + config.isEnableBuildEvents()
+                + " JobConfig=" + config.isEnableJobConfigEvents()
+                + " RetentionDays=" + config.getLogRetentionDays()
+                + " MaxFileSizeMB=" + config.getMaxLogFileSizeMB()
+                + " RotationEnabled=" + config.isEnableLogRotation()
+                + " GracePeriod=" + config.getStartupGracePeriodSeconds() + "s");
+    }
+
     /**
      * Wire into Spring Security's authentication failure path.
      * Jenkins 2.x + Spring Security 6 uses NullEventPublisher, so SecurityListener
