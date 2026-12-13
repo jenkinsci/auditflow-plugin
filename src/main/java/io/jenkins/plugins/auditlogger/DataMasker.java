@@ -26,20 +26,30 @@ public class DataMasker {
             "(?i)(token|api_key|apikey|bearer|authorization)\\s*[:=]\\s*[\"']?([A-Za-z0-9._-]+)[\"']?");
 
     public static void maskEntry(AuditLogEntry entry) {
+        maskEntry(entry, AuditLoggerConfiguration.get());
+    }
+
+    static void maskEntry(AuditLogEntry entry, AuditLoggerConfiguration config) {
         if (entry == null) return;
         String details = entry.getDetails();
         if (details != null && !details.isEmpty()) {
-            entry.setDetails(maskString(details));
+            entry.setDetails(maskString(details, config));
         }
     }
 
     public static String maskString(String text) {
+        return maskString(text, AuditLoggerConfiguration.get());
+    }
+
+    static String maskString(String text, AuditLoggerConfiguration config) {
         if (text == null || text.isEmpty()) return text;
 
-        text = PASSWORD_PATTERN.matcher(text).replaceAll("$1=[MASKED]");
-        text = SSH_KEY_PATTERN.matcher(text).replaceAll("$1[...MASKED SSH KEY...]$2");
+        if (config == null || config.isMaskTokens()) {
+            text = PASSWORD_PATTERN.matcher(text).replaceAll("$1=[MASKED]");
+            text = SSH_KEY_PATTERN.matcher(text).replaceAll("$1[...MASKED SSH KEY...]$2");
+            text = TOKEN_VALUE_PATTERN.matcher(text).replaceAll("$1=[MASKED]");
+        }
 
-        AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
         if (config != null && config.isMaskEmailAddresses()) {
             text = maskEmails(text);
         }
@@ -47,7 +57,6 @@ public class DataMasker {
             text = CREDIT_CARD_PATTERN.matcher(text).replaceAll("[MASKED CARD]");
         }
 
-        text = TOKEN_VALUE_PATTERN.matcher(text).replaceAll("$1=[MASKED]");
         return text;
     }
 

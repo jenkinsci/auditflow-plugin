@@ -415,7 +415,7 @@ public class WebhookDispatcher {
 
     /**
      * Builds a minimal Teams Adaptive Card (v1.4) with a title and a FactSet,
-     * for callers without a dedicated builder (e.g. AuditAlertEngine's "teams" channel).
+     * for callers without a dedicated builder (e.g. "teams" channel formatting).
      */
     static String buildTeamsAdaptiveCard(String title, List<String[]> facts) {
         StringBuilder sb = new StringBuilder();

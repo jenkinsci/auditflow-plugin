@@ -12,7 +12,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
 import java.util.logging.Logger;
+
+import hudson.init.InitMilestone;
+import hudson.init.Initializer;
 
 import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.StaplerRequest2;
@@ -39,6 +44,42 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @Extension
 public class AuditLoggerConfiguration extends GlobalConfiguration {
     private static final Logger LOGGER = Logger.getLogger(AuditLoggerConfiguration.class.getName());
+    private static final AtomicBoolean LEGACY_XSTREAM_FIELDS_REGISTERED = new AtomicBoolean(false);
+    private static final List<String> OMITTED_CONFIG_FIELDS = List.of(
+            "enablePipelineEvents",
+            "enableApiEvents",
+            "anomalyCredentialChanges",
+            "anomalyPluginChanges",
+            "anomalyGlobalConfigChanges",
+            "anomalyJobConfigChanges",
+            "anomalyWatchedJobPatterns",
+            "anomalySecurityConfigChanges",
+            "anomalyOffHoursAdmin",
+            "anomalyBuildFailures",
+            "enableFailedLoginDetection",
+            "enableProductionJobChangeAlert",
+            "enableCredentialUpdateAlert",
+            "enablePluginInstallAlert",
+            "enableAdminOffHoursAlert",
+            "enableAdvancedIndexing",
+            "enableMetricsCollection",
+            "enableAlertEngine",
+            "enableComplianceReports",
+            "enableEventCategories",
+            "enableTimelineView",
+            "enableSensitiveEventsPanel",
+            "enableDashboardMetrics",
+            "enableAnomalyRow",
+            "enablePdfExport"
+    );
+    private static final List<String> OMITTED_WEBHOOK_ENDPOINT_FIELDS = List.of(
+            "notifyAuth",
+            "notifySecurity",
+            "notifyCredentials",
+            "notifyJobs",
+            "notifyNodes",
+            "notifyAnomalies"
+    );
     private static final String DEFAULT_DISPLAY_TIME_ZONE = "UTC";
         private static final Set<String> UTC_EQUIVALENT_TIME_ZONES = Set.of(
             "Etc/GMT",
@@ -61,37 +102,26 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     private Boolean enableAuthenticationEvents = true;
     private Boolean enableBuildEvents = true;
     private Boolean enableJobConfigEvents = true;
-    private boolean enablePipelineEvents = true;
     private Boolean enableCredentialEvents = true;
     private Boolean enablePluginEvents = true;
     private Boolean enableSystemConfigEvents = true;
     private Boolean enableNodeEvents = true;
-    private boolean enableApiEvents = false;
 
-    // Risk Detection — temporarily disabled to keep the write path lightweight.
+    // Risk Detection Thresholds (failed login detection + Insights panel thresholds)
     private Boolean anomalyFailedLogins = false;
     private int anomalyFailedLoginsThreshold = 5;
     private int anomalyFailedLoginsWindowMinutes = 15;
 
-    private boolean anomalyCredentialChanges = false;
     private int anomalyCredentialChangesThreshold = 3;
 
-    private boolean anomalyPluginChanges = false;
     private int anomalyPluginChangesThreshold = 3;
 
-    private boolean anomalyGlobalConfigChanges = false;
     private int anomalyGlobalConfigChangesThreshold = 5;
 
-    private boolean anomalyJobConfigChanges = false;
     private int anomalyJobConfigChangesThreshold = 1;
-    private String anomalyWatchedJobPatterns = "";
 
-    private boolean anomalySecurityConfigChanges = false;
     private int anomalySecurityConfigChangesThreshold = 1;
 
-    private boolean anomalyOffHoursAdmin = false;
-
-    private boolean anomalyBuildFailures = false;
     private int anomalyBuildFailuresThreshold = 5;
 
     // Phase 2 — Expanded Security Anomaly Detection
@@ -110,14 +140,9 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     private int anomalyUserLifecycleThreshold = 1;
     private int anomalyUserLifecycleWindowMinutes = 15;
 
-    // Backward-compat aliases (kept for code that still reads old names)
-    private boolean enableFailedLoginDetection = true;
+    // Legacy threshold aliases retained for XStream backward compatibility
     private int failedLoginThreshold = 5;
     private int failedLoginTimeWindowMinutes = 15;
-    private boolean enableProductionJobChangeAlert = true;
-    private boolean enableCredentialUpdateAlert = true;
-    private boolean enablePluginInstallAlert = true;
-    private boolean enableAdminOffHoursAlert = false;
 
     // Log Retention
     private int logRetentionDays = 90;
@@ -131,9 +156,7 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     private int startupGracePeriodSeconds = 120;
 
     // Optimization
-    private boolean enableAdvancedIndexing = false;
     private Boolean enableAnomalyDetection = true;
-    private boolean enableMetricsCollection = false;
     private int batchWriteSize = 100;
     private int batchFlushIntervalSeconds = 5;
 
@@ -143,14 +166,12 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     private Boolean maskCreditCards = true;
 
     // Alerts
-    private boolean enableAlertEngine = false;
     private Boolean enableEmailAlerts = false;
     private String alertEmailAddresses = "";
     private String emailEnvironmentIdentifier = "";
     private String emailSignature = EmailDispatcher.DEFAULT_EMAIL_SIGNATURE;
     private Boolean enableCriticalEmailAlerts = false;
     private String emailAlertFilter = "";
-    private boolean enableComplianceReports = false;
     private Boolean enableWebhookAlerts = false;
     private String webhookUrl = "";
     private Boolean enableMultiWebhook = false;
@@ -159,12 +180,7 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     // UI
     private boolean enableRiskLevels = true;
     private Boolean enableAnomalyBanner = true;
-    private boolean enableEventCategories = false;
-    private boolean enableTimelineView = false;
-    private boolean enableSensitiveEventsPanel = false;
-    private boolean enableDashboardMetrics = false;
     private Boolean enableDashboardStats = true;
-    private boolean enableAnomalyRow = false;
     private String displayTimeZoneId = canonicalizeTimeZoneId(ZoneId.systemDefault().getId());
     private Boolean showMetricTotal = true;
     private Boolean showMetricLogins = true;
@@ -176,7 +192,6 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     // Export
     private Boolean enableCsvExport = true;
     private Boolean enableJsonExport = true;
-    private boolean enablePdfExport = false;
 
     // REST API
     private Boolean enableAuditApi = true;
@@ -229,6 +244,30 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         if (enableJsonExport == null) enableJsonExport = true;
         if (enableAuditApi == null) enableAuditApi = true;
         return this;
+    }
+
+    @Initializer(before = InitMilestone.EXTENSIONS_AUGMENTED)
+    public static void registerLegacyOmittedFields() {
+        if (!LEGACY_XSTREAM_FIELDS_REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            for (String field : OMITTED_CONFIG_FIELDS) {
+                Jenkins.XSTREAM2.omitField(AuditLoggerConfiguration.class, field);
+            }
+            for (String field : OMITTED_WEBHOOK_ENDPOINT_FIELDS) {
+                Jenkins.XSTREAM2.omitField(WebhookEndpoint.class, field);
+            }
+        } catch (RuntimeException | LinkageError e) {
+            LEGACY_XSTREAM_FIELDS_REGISTERED.set(false);
+            LOGGER.log(Level.FINE, "Skipping XStream omitField registration: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public synchronized void load() {
+        registerLegacyOmittedFields();
+        super.load();
     }
 
     public AuditLoggerConfiguration() {
@@ -387,7 +426,9 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
 
         // ── Privacy toggles ──
         setMaskTokens(json.optBoolean("maskTokens", false));
-        setMaskEmailAddresses(json.optBoolean("maskEmailAddresses", false));
+        if (json.has("maskEmailAddresses")) {
+            setMaskEmailAddresses(json.optBoolean("maskEmailAddresses", false));
+        }
         setMaskCreditCards(json.optBoolean("maskCreditCards", false));
 
         // ── Notification toggles (support both inside anomalyConfig and root json) ──
@@ -503,12 +544,6 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         if (obj.has("scope")) ep.setScope(obj.optString("scope", WebhookEndpoint.SCOPE_ALL));
         if (obj.has("minSeverity")) ep.setMinSeverity(obj.optString("minSeverity", "HIGH"));
         if (obj.has("actionFilter")) ep.setActionFilter(obj.optString("actionFilter", ""));
-        if (obj.has("notifyAuth")) ep.setNotifyAuth(obj.optBoolean("notifyAuth", true));
-        if (obj.has("notifySecurity")) ep.setNotifySecurity(obj.optBoolean("notifySecurity", true));
-        if (obj.has("notifyCredentials")) ep.setNotifyCredentials(obj.optBoolean("notifyCredentials", true));
-        if (obj.has("notifyJobs")) ep.setNotifyJobs(obj.optBoolean("notifyJobs", true));
-        if (obj.has("notifyNodes")) ep.setNotifyNodes(obj.optBoolean("notifyNodes", true));
-        if (obj.has("notifyAnomalies")) ep.setNotifyAnomalies(obj.optBoolean("notifyAnomalies", true));
         return ep;
     }
 
@@ -680,42 +715,6 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     }
 
     @DataBoundSetter
-    public void setAnomalyGlobalConfigChanges(boolean anomalyGlobalConfigChanges) {
-        this.anomalyGlobalConfigChanges = anomalyGlobalConfigChanges;
-    }
-
-    @DataBoundSetter
-    public void setAnomalyJobConfigChanges(boolean anomalyJobConfigChanges) {
-        this.anomalyJobConfigChanges = anomalyJobConfigChanges;
-    }
-
-    @DataBoundSetter
-    public void setAnomalyOffHoursAdmin(boolean anomalyOffHoursAdmin) {
-        this.anomalyOffHoursAdmin = anomalyOffHoursAdmin;
-    }
-
-    @DataBoundSetter
-    public void setAnomalyCredentialChanges(boolean anomalyCredentialChanges) {
-        this.anomalyCredentialChanges = anomalyCredentialChanges;
-    }
-
-    @DataBoundSetter
-    public void setAnomalySecurityConfigChanges(boolean anomalySecurityConfigChanges) {
-        this.anomalySecurityConfigChanges = anomalySecurityConfigChanges;
-    }
-
-    @DataBoundSetter
-    public void setAnomalyPluginChanges(boolean anomalyPluginChanges) {
-        this.anomalyPluginChanges = anomalyPluginChanges;
-    }
-
-    @DataBoundSetter
-    public void setAnomalyBuildFailures(boolean anomalyBuildFailures) {
-        this.anomalyBuildFailures = anomalyBuildFailures;
-    }
-
-
-    @DataBoundSetter
     public void setEnableDashboardStats(boolean enableDashboardStats) {
         this.enableDashboardStats = enableDashboardStats;
     }
@@ -798,12 +797,6 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     @DataBoundSetter
     public void setEnableAuditApi(boolean enableAuditApi) {
         this.enableAuditApi = enableAuditApi;
-    }
-
-
-    @DataBoundSetter
-    public void setEnableAlertEngine(boolean enableAlertEngine) {
-        this.enableAlertEngine = enableAlertEngine;
     }
 
 
@@ -939,39 +932,24 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     public boolean isEnableAuthenticationEvents() { return enableAuthenticationEvents; }
     public boolean isEnableBuildEvents() { return enableBuildEvents; }
     public boolean isEnableJobConfigEvents() { return enableJobConfigEvents; }
-    public boolean isEnablePipelineEvents() { return enablePipelineEvents; }
     public boolean isEnableCredentialEvents() { return enableCredentialEvents; }
     public boolean isEnablePluginEvents() { return enablePluginEvents; }
     public boolean isEnableSystemConfigEvents() { return enableSystemConfigEvents; }
     public boolean isEnableNodeEvents() { return enableNodeEvents; }
-    public boolean isEnableApiEvents() { return enableApiEvents; }
 
-    public boolean isEnableFailedLoginDetection() { return enableFailedLoginDetection; }
     public int getFailedLoginThreshold() { return failedLoginThreshold; }
     public int getFailedLoginTimeWindowMinutes() { return failedLoginTimeWindowMinutes; }
-    public boolean isEnableProductionJobChangeAlert() { return enableProductionJobChangeAlert; }
-    public boolean isEnableCredentialUpdateAlert() { return enableCredentialUpdateAlert; }
-    public boolean isEnablePluginInstallAlert() { return enablePluginInstallAlert; }
 
-    // Anomaly Detection getters
+    // Anomaly Detection & Insights getters
     public boolean isAnomalyFailedLogins() { return anomalyFailedLogins; }
     public int getAnomalyFailedLoginsThreshold() { return anomalyFailedLoginsThreshold; }
     public int getAnomalyFailedLoginsWindowMinutes() { return anomalyFailedLoginsWindowMinutes; }
-    public boolean isAnomalyCredentialChanges() { return anomalyCredentialChanges; }
     public int getAnomalyCredentialChangesThreshold() { return anomalyCredentialChangesThreshold; }
-    public boolean isAnomalyPluginChanges() { return anomalyPluginChanges; }
     public int getAnomalyPluginChangesThreshold() { return anomalyPluginChangesThreshold; }
-    public boolean isAnomalyGlobalConfigChanges() { return anomalyGlobalConfigChanges; }
     public int getAnomalyGlobalConfigChangesThreshold() { return anomalyGlobalConfigChangesThreshold; }
-    public boolean isAnomalyJobConfigChanges() { return anomalyJobConfigChanges; }
     public int getAnomalyJobConfigChangesThreshold() { return anomalyJobConfigChangesThreshold; }
-    public String getAnomalyWatchedJobPatterns() { return anomalyWatchedJobPatterns != null ? anomalyWatchedJobPatterns : ""; }
-    public boolean isAnomalySecurityConfigChanges() { return anomalySecurityConfigChanges; }
     public int getAnomalySecurityConfigChangesThreshold() { return anomalySecurityConfigChangesThreshold; }
-    public boolean isAnomalyOffHoursAdmin() { return anomalyOffHoursAdmin; }
-    public boolean isAnomalyBuildFailures() { return anomalyBuildFailures; }
     public int getAnomalyBuildFailuresThreshold() { return anomalyBuildFailuresThreshold; }
-    public boolean isEnableAdminOffHoursAlert() { return enableAdminOffHoursAlert; }
 
     // Phase 2 getters
     public boolean isAnomalyUnusualIp() { return anomalyUnusualIp; }
@@ -992,7 +970,6 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
 
     public int getStartupGracePeriodSeconds() { return startupGracePeriodSeconds; }
 
-    public boolean isEnableAdvancedIndexing() { return enableAdvancedIndexing; }
     public boolean isEnableAnomalyDetection() { return enableAnomalyDetection == null || enableAnomalyDetection; }
 
     public boolean isAnyAnomalyRuleEnabled() {
@@ -1004,16 +981,8 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
                 || anomalyMultiIpLogin
                 || anomalySuspiciousAuth
                 || anomalyAdminPrivilegeChanges
-                || anomalyUserLifecycle
-                || anomalyGlobalConfigChanges
-                || anomalyJobConfigChanges
-                || anomalyOffHoursAdmin
-                || anomalyCredentialChanges
-                || anomalySecurityConfigChanges
-                || anomalyPluginChanges
-                || anomalyBuildFailures;
+                || anomalyUserLifecycle;
     }
-    public boolean isEnableMetricsCollection() { return enableMetricsCollection; }
     public int getBatchWriteSize() { return batchWriteSize; }
     public int getBatchFlushIntervalSeconds() { return batchFlushIntervalSeconds; }
 
@@ -1021,14 +990,12 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     public boolean isMaskEmailAddresses() { return maskEmailAddresses; }
     public boolean isMaskCreditCards() { return maskCreditCards; }
 
-    public boolean isEnableAlertEngine() { return enableAlertEngine; }
     public boolean isEnableEmailAlerts() { return enableEmailAlerts; }
     public String getAlertEmailAddresses() { return alertEmailAddresses != null ? alertEmailAddresses : ""; }
     public String getEmailEnvironmentIdentifier() { return emailEnvironmentIdentifier != null ? emailEnvironmentIdentifier : ""; }
     public String getEmailSignature() { return emailSignature != null ? emailSignature : EmailDispatcher.DEFAULT_EMAIL_SIGNATURE; }
     public boolean isEnableCriticalEmailAlerts() { return enableCriticalEmailAlerts != null && enableCriticalEmailAlerts; }
     public String getEmailAlertFilter() { return emailAlertFilter != null ? emailAlertFilter : ""; }
-    public boolean isEnableComplianceReports() { return enableComplianceReports; }
     public boolean isEnableWebhookAlerts() { return enableWebhookAlerts; }
     public String getWebhookUrl() { return webhookUrl != null ? webhookUrl : ""; }
     public boolean isEnableMultiWebhook() { return enableMultiWebhook != null ? enableMultiWebhook : false; }
@@ -1090,12 +1057,7 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     }
 
     public boolean isEnableRiskLevels() { return enableRiskLevels; }
-    public boolean isEnableEventCategories() { return enableEventCategories; }
-    public boolean isEnableTimelineView() { return enableTimelineView; }
-    public boolean isEnableSensitiveEventsPanel() { return enableSensitiveEventsPanel; }
-    public boolean isEnableDashboardMetrics() { return enableDashboardMetrics; }
     public boolean isEnableDashboardStats() { return enableDashboardStats; }
-    public boolean isEnableAnomalyRow() { return false; }
     public String getDisplayTimeZoneId() { return sanitizeTimeZoneId(displayTimeZoneId); }
     public String getDisplayTimeZoneDisplayName() {
         return toDisplayTimeZoneLabel(getDisplayTimeZoneId());
@@ -1138,7 +1100,6 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
 
     public boolean isEnableCsvExport() { return enableCsvExport; }
     public boolean isEnableJsonExport() { return enableJsonExport; }
-    public boolean isEnablePdfExport() { return enablePdfExport; }
 
     public boolean isEnableAuditApi() { return enableAuditApi; }
 

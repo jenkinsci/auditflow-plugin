@@ -200,8 +200,8 @@ public class AuditLogStorage {
 
         // Apply data masking before storing
         try {
-            if (config != null && config.isMaskTokens()) {
-                DataMasker.maskEntry(entry);
+            if (config == null || config.isMaskTokens() || config.isMaskCreditCards() || config.isMaskEmailAddresses()) {
+                DataMasker.maskEntry(entry, config);
             }
         } catch (Exception e) {
             LOGGER.log(Level.FINE, "Data masking failed, storing unmasked", e);

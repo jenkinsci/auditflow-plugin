@@ -1,5 +1,6 @@
 package io.jenkins.plugins.auditlogger;
 
+import hudson.tasks.Mailer;
 import hudson.util.FormValidation;
 import io.jenkins.plugins.auditlogger.AnomalyDetector.AnomalyAlert;
 import io.jenkins.plugins.auditlogger.AnomalyDetector.AnomalyType;
@@ -245,5 +246,27 @@ class EmailDispatcherTest {
         FailingHttpStatusCodeException failure = assertThrows(FailingHttpStatusCodeException.class,
                 () -> wc.getPage(new WebRequest(postUrl, HttpMethod.POST)));
         assertEquals(403, failure.getStatusCode());
+    }
+
+    @Test
+    void testSendTestEmailFailsFastWithoutConfiguredSmtpHost(JenkinsRule j) {
+        Mailer.DescriptorImpl mailerDescriptor = Mailer.descriptor();
+        assertNotNull(mailerDescriptor);
+        String originalHost = mailerDescriptor.getSmtpHost();
+        mailerDescriptor.setSmtpHost("");
+        try {
+            long startNanos = System.nanoTime();
+            FormValidation result = EmailDispatcher.getInstance()
+                    .sendTestEmail("secops@example.com", "PROD Jenkins", "Platform Team");
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+
+            assertEquals(FormValidation.Kind.ERROR, result.kind);
+            assertTrue(result.getMessage().contains("SMTP server"),
+                    "Expected clear unconfigured SMTP error, got: " + result.getMessage());
+            assertTrue(elapsedMs < 5_000L,
+                    "Expected fast-fail without 60s localhost:25 timeout, took " + elapsedMs + "ms");
+        } finally {
+            mailerDescriptor.setSmtpHost(originalHost);
+        }
     }
 }

@@ -1,5 +1,7 @@
 package io.jenkins.plugins.auditlogger;
 
+import hudson.ExtensionList;
+import hudson.diagnosis.OldDataMonitor;
 import hudson.util.ListBoxModel;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
@@ -514,6 +516,87 @@ class AuditLoggerConfigurationTest {
         assertEquals("Platform Security Team", saved.getEmailSignature());
         assertTrue(saved.isEnableCriticalEmailAlerts());
         assertEquals("ADMIN_PRIVILEGE_CHANGE, SCRIPT_CONSOLE_ACCESS", saved.getEmailAlertFilter());
+    }
+
+    @Test
+    void legacyRemovedXmlFieldsLoadCleanlyWithoutOldDataMonitorErrors(JenkinsRule j) throws Exception {
+        Path xmlPath = j.jenkins.getRootDir().toPath()
+                .resolve("io.jenkins.plugins.auditlogger.AuditLoggerConfiguration.xml");
+
+        Files.writeString(xmlPath,
+                "<?xml version='1.1' encoding='UTF-8'?>\n"
+                        + "<io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n"
+                        + "  <enablePipelineEvents>true</enablePipelineEvents>\n"
+                        + "  <enableApiEvents>false</enableApiEvents>\n"
+                        + "  <anomalyCredentialChanges>true</anomalyCredentialChanges>\n"
+                        + "  <anomalyOffHoursAdmin>true</anomalyOffHoursAdmin>\n"
+                        + "  <enableAlertEngine>true</enableAlertEngine>\n"
+                        + "  <enableMetricsCollection>true</enableMetricsCollection>\n"
+                        + "  <enableComplianceReports>true</enableComplianceReports>\n"
+                        + "  <enableAdvancedIndexing>true</enableAdvancedIndexing>\n"
+                        + "  <enablePdfExport>true</enablePdfExport>\n"
+                        + "  <webhookEndpoints>\n"
+                        + "    <io.jenkins.plugins.auditlogger.WebhookEndpoint>\n"
+                        + "      <name>Legacy Hook</name>\n"
+                        + "      <webhookUrl>https://hooks.example.com/legacy</webhookUrl>\n"
+                        + "      <enabled>true</enabled>\n"
+                        + "      <scope>ALL</scope>\n"
+                        + "      <minSeverity>HIGH</minSeverity>\n"
+                        + "      <notifyAuth>false</notifyAuth>\n"
+                        + "      <notifySecurity>true</notifySecurity>\n"
+                        + "      <notifyAnomalies>false</notifyAnomalies>\n"
+                        + "    </io.jenkins.plugins.auditlogger.WebhookEndpoint>\n"
+                        + "  </webhookEndpoints>\n"
+                        + "</io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n",
+                StandardCharsets.UTF_8);
+
+        AuditLoggerConfiguration migrated = new AuditLoggerConfiguration();
+        assertFalse(migrated.isAnyAnomalyRuleEnabled(),
+                "Removed unimplemented anomaly toggles must not falsely activate anomaly rules");
+        assertEquals(1, migrated.getWebhookEndpoints().size(),
+                "Nested WebhookEndpoint with removed notify* tags should deserialize cleanly");
+        assertEquals("Legacy Hook", migrated.getWebhookEndpoints().get(0).getName());
+
+        OldDataMonitor monitor = ExtensionList.lookupSingleton(OldDataMonitor.class);
+        assertFalse(monitor.getData().containsKey(migrated),
+                "Removed legacy fields must be omitted without triggering OldDataMonitor warnings");
+    }
+
+    @Test
+    void maskEmailAddressesPreservedAndCreditCardsMaskedWhenMaskTokensDisabled(JenkinsRule j) throws Exception {
+        AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
+        assertNotNull(config);
+
+        config.setMaskTokens(false);
+        config.setMaskCreditCards(true);
+        config.setMaskEmailAddresses(true);
+
+        // Saving UI JSON where maskEmailAddresses is omitted must preserve existing maskEmailAddresses setting
+        JSONObject partialUiJson = new JSONObject();
+        partialUiJson.put("maskTokens", false);
+        partialUiJson.put("maskCreditCards", true);
+        assertTrue(config.configure((org.kohsuke.stapler.StaplerRequest2) null, partialUiJson));
+        assertTrue(config.isMaskEmailAddresses(),
+                "Omitted maskEmailAddresses checkbox in form JSON must not reset existing setting to false");
+        assertFalse(config.isMaskTokens());
+        assertTrue(config.isMaskCreditCards());
+
+        AuditLogEntry entry = new AuditLogEntry(
+                "alice",
+                "SYSTEM_CONFIG_CHANGED",
+                "billing",
+                "password=KeepRawWhenTokensOff card 4111-2222-3333-4444 email alice@example.com");
+        AuditLogStorage.getInstance().addEntry(entry);
+
+        String details = entry.getDetails();
+        assertTrue(details.contains("KeepRawWhenTokensOff"),
+                "Passwords/tokens should remain unmasked when maskTokens is false");
+        assertFalse(details.contains("4111-2222-3333-4444"),
+                "Credit card numbers must still be masked when maskTokens=false and maskCreditCards=true");
+        assertTrue(details.contains("[MASKED CARD]"));
+        assertFalse(details.contains("alice@example.com"),
+                "Email addresses must still be masked when maskTokens=false and maskEmailAddresses=true");
+        assertTrue(details.contains("a****@example.com"));
     }
 
     private static JSONObject findOption(JSONArray options, String id) {

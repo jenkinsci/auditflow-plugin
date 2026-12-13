@@ -52,6 +52,12 @@
         CATALOG_BY_ID[CATALOG[i].id.toUpperCase()] = CATALOG[i];
     }
 
+    var LEGACY_ANOMALY_TAGS = {
+        'MASS_CHANGES': true,
+        'AFTER_HOURS_ADMIN': true,
+        'CREDENTIAL_EXPOSURE': true
+    };
+
     var initializedPickers = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
 
     function findScopeSelect(container) {
@@ -231,14 +237,14 @@
                     var tagId = tags[tagIndex];
                     var upper = tagId.toUpperCase();
                     var meta = CATALOG_BY_ID[upper];
-                    var type = meta ? meta.type : (tagId.indexOf('CATEGORY:') === 0 ? 'category' : 'action');
+                    var type = meta ? meta.type : (tagId.indexOf('CATEGORY:') === 0 ? 'category' : (LEGACY_ANOMALY_TAGS[upper] ? 'anomaly' : 'action'));
                     var label = meta ? meta.label : tagId;
                     var itemSev = meta && meta.severity ? meta.severity : null;
                     var itemScore = itemSev && SEVERITY_SCORES[itemSev] !== undefined ? SEVERITY_SCORES[itemSev] : null;
                     var warnText = null;
                     var warnTitle = null;
                     if (isEmailMode) {
-                        var itemScope = meta ? meta.scope : (tagId.indexOf('CATEGORY:') === 0 ? 'audit' : 'audit');
+                        var itemScope = meta ? meta.scope : (LEGACY_ANOMALY_TAGS[upper] ? 'anomaly' : 'audit');
                         if (itemScope === 'audit') {
                             if (!isCriticalEmailEnabled()) {
                                 warnText = '⚠ Critical off';

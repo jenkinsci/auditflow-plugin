@@ -691,13 +691,6 @@ class AnomalyDetectorTest {
         config.setAnomalySuspiciousAuth(false);
         config.setAnomalyAdminPrivilegeChanges(false);
         config.setAnomalyUserLifecycle(false);
-        config.setAnomalyGlobalConfigChanges(false);
-        config.setAnomalyJobConfigChanges(false);
-        config.setAnomalyOffHoursAdmin(false);
-        config.setAnomalyCredentialChanges(false);
-        config.setAnomalySecurityConfigChanges(false);
-        config.setAnomalyPluginChanges(false);
-        config.setAnomalyBuildFailures(false);
 
         assertEquals(false, config.isAnyAnomalyRuleEnabled(), "Should report no anomaly rule enabled");
 

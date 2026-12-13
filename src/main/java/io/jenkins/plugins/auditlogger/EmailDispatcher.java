@@ -38,6 +38,7 @@ public class EmailDispatcher {
     private static final Logger LOGGER = Logger.getLogger(EmailDispatcher.class.getName());
     private static final int MAX_QUEUE_CAPACITY = 200;
     private static final int MAX_CONCISE_DETAILS_LENGTH = 280;
+    private static final MailSender DEFAULT_MAIL_SENDER = Transport::send;
     private static final EmailDispatcher INSTANCE = new EmailDispatcher();
 
     @FunctionalInterface
@@ -53,12 +54,12 @@ public class EmailDispatcher {
     }
 
     public EmailDispatcher() {
-        this(createExecutor(), Transport::send);
+        this(createExecutor(), DEFAULT_MAIL_SENDER);
     }
 
     EmailDispatcher(ExecutorService executor, MailSender mailSender) {
         this.executor = executor;
-        this.mailSender = mailSender != null ? mailSender : Transport::send;
+        this.mailSender = mailSender != null ? mailSender : DEFAULT_MAIL_SENDER;
     }
 
     private static ExecutorService createExecutor() {
@@ -197,6 +198,10 @@ public class EmailDispatcher {
             Mailer.DescriptorImpl mailerDescriptor = Mailer.descriptor();
             if (mailerDescriptor == null) {
                 return FormValidation.error("Jenkins Mailer plugin is not available. Configure mail settings first.");
+            }
+            if (this.mailSender == DEFAULT_MAIL_SENDER && !hasConfiguredSmtpHost(mailerDescriptor)) {
+                return FormValidation.error(
+                        "Jenkins SMTP server is not configured. Configure and save your SMTP server under Manage Jenkins -> System -> E-mail Notification before sending a test email.");
             }
             String effectiveSignature = signature != null ? signature : DEFAULT_EMAIL_SIGNATURE;
             String subject = buildTestEmailSubject(identifier);
@@ -384,6 +389,21 @@ public class EmailDispatcher {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    private static boolean hasConfiguredSmtpHost(Mailer.DescriptorImpl mailerDescriptor) {
+        if (mailerDescriptor != null) {
+            String smtpHost = mailerDescriptor.getSmtpHost();
+            if (smtpHost != null && !smtpHost.trim().isEmpty()) {
+                return true;
+            }
+        }
+        String smtpProp = System.getProperty("mail.smtp.host");
+        if (smtpProp != null && !smtpProp.trim().isEmpty()) {
+            return true;
+        }
+        String smtpsProp = System.getProperty("mail.smtps.host");
+        return smtpsProp != null && !smtpsProp.trim().isEmpty();
     }
 
     private static String resolveSignature(AuditLoggerConfiguration config) {

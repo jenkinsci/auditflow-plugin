@@ -482,11 +482,9 @@ public class AnomalyDetector {
             case USER_LIFECYCLE_ANOMALY:
                 return config.isAnomalyUserLifecycle();
             case MASS_CHANGES:
-                return config.isAnomalyGlobalConfigChanges() || config.isAnomalyJobConfigChanges();
             case AFTER_HOURS_ADMIN:
-                return config.isAnomalyOffHoursAdmin();
             case CREDENTIAL_EXPOSURE:
-                return config.isAnomalyCredentialChanges();
+                return false;
             default:
                 return true;
         }
