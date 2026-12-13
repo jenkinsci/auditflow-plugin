@@ -24,6 +24,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -558,8 +559,8 @@ class AuditLoggerConfigurationTest {
         assertEquals("Legacy Hook", migrated.getWebhookEndpoints().get(0).getName());
 
         OldDataMonitor monitor = ExtensionList.lookupSingleton(OldDataMonitor.class);
-        assertFalse(monitor.getData().containsKey(migrated),
-                "Removed legacy fields must be omitted without triggering OldDataMonitor warnings");
+        OldDataMonitor.VersionRange range = monitor.getData().get(migrated);
+        assertNull(range, () -> "Removed legacy fields triggered OldDataMonitor: " + monitor.getData());
     }
 
     @Test

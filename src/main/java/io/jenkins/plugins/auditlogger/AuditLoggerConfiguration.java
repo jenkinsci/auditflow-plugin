@@ -18,6 +18,12 @@ import java.util.logging.Logger;
 
 import hudson.init.InitMilestone;
 import hudson.init.Initializer;
+import hudson.util.RobustReflectionConverter;
+import com.thoughtworks.xstream.converters.UnmarshallingContext;
+import com.thoughtworks.xstream.converters.reflection.ReflectionProvider;
+import com.thoughtworks.xstream.io.HierarchicalStreamReader;
+import com.thoughtworks.xstream.io.ReaderWrapper;
+import com.thoughtworks.xstream.mapper.Mapper;
 
 import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.StaplerRequest2;
@@ -25,6 +31,7 @@ import org.kohsuke.stapler.verb.GET;
 
 import hudson.BulkChange;
 import hudson.Extension;
+import hudson.XmlFile;
 import hudson.model.Descriptor;
 import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
@@ -44,8 +51,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @Extension
 public class AuditLoggerConfiguration extends GlobalConfiguration {
     private static final Logger LOGGER = Logger.getLogger(AuditLoggerConfiguration.class.getName());
-    private static final AtomicBoolean LEGACY_XSTREAM_FIELDS_REGISTERED = new AtomicBoolean(false);
-    private static final List<String> OMITTED_CONFIG_FIELDS = List.of(
+    private static final AtomicBoolean JENKINS_XSTREAM_FIELDS_REGISTERED = new AtomicBoolean(false);
+    private static final AtomicBoolean CONFIG_XSTREAM_FIELDS_REGISTERED = new AtomicBoolean(false);
+    private static final Set<String> OMITTED_CONFIG_FIELDS = Set.of(
             "enablePipelineEvents",
             "enableApiEvents",
             "anomalyCredentialChanges",
@@ -72,7 +80,7 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
             "enableAnomalyRow",
             "enablePdfExport"
     );
-    private static final List<String> OMITTED_WEBHOOK_ENDPOINT_FIELDS = List.of(
+    private static final Set<String> OMITTED_WEBHOOK_ENDPOINT_FIELDS = Set.of(
             "notifyAuth",
             "notifySecurity",
             "notifyCredentials",
@@ -248,25 +256,152 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
 
     @Initializer(before = InitMilestone.EXTENSIONS_AUGMENTED)
     public static void registerLegacyOmittedFields() {
-        if (!LEGACY_XSTREAM_FIELDS_REGISTERED.compareAndSet(false, true)) {
+        registerLegacyOmittedFieldsOnJenkinsXStream();
+    }
+
+    private static void registerLegacyOmittedFieldsOnJenkinsXStream() {
+        if (!JENKINS_XSTREAM_FIELDS_REGISTERED.compareAndSet(false, true)) {
             return;
         }
         try {
-            for (String field : OMITTED_CONFIG_FIELDS) {
-                Jenkins.XSTREAM2.omitField(AuditLoggerConfiguration.class, field);
-            }
-            for (String field : OMITTED_WEBHOOK_ENDPOINT_FIELDS) {
-                Jenkins.XSTREAM2.omitField(WebhookEndpoint.class, field);
-            }
+            omitLegacyFieldsOn(Jenkins.XSTREAM2);
         } catch (RuntimeException | LinkageError e) {
-            LEGACY_XSTREAM_FIELDS_REGISTERED.set(false);
-            LOGGER.log(Level.FINE, "Skipping XStream omitField registration: " + e.getMessage());
+            JENKINS_XSTREAM_FIELDS_REGISTERED.set(false);
+            LOGGER.log(Level.FINE, "Skipping Jenkins.XSTREAM2 omitField registration: " + e.getMessage());
+        }
+    }
+
+    private static void registerLegacyOmittedFieldsOnConfigXStream(com.thoughtworks.xstream.XStream xstream) {
+        if (xstream == null || !CONFIG_XSTREAM_FIELDS_REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            omitLegacyFieldsOn(xstream);
+        } catch (RuntimeException | LinkageError e) {
+            CONFIG_XSTREAM_FIELDS_REGISTERED.set(false);
+            LOGGER.log(Level.FINE, "Skipping config XmlFile omitField registration: " + e.getMessage());
+        }
+    }
+
+    private static void omitLegacyFieldsOn(com.thoughtworks.xstream.XStream xstream) {
+        for (String field : OMITTED_CONFIG_FIELDS) {
+            xstream.omitField(AuditLoggerConfiguration.class, field);
+        }
+        for (String field : OMITTED_WEBHOOK_ENDPOINT_FIELDS) {
+            xstream.omitField(WebhookEndpoint.class, field);
+        }
+        xstream.registerConverter(new LegacyFieldIgnoringConverter(
+                xstream.getMapper(),
+                xstream.getReflectionProvider(),
+                AuditLoggerConfiguration.class,
+                OMITTED_CONFIG_FIELDS), com.thoughtworks.xstream.XStream.PRIORITY_NORMAL);
+        xstream.registerConverter(new LegacyFieldIgnoringConverter(
+                xstream.getMapper(),
+                xstream.getReflectionProvider(),
+                WebhookEndpoint.class,
+                OMITTED_WEBHOOK_ENDPOINT_FIELDS), com.thoughtworks.xstream.XStream.PRIORITY_NORMAL);
+    }
+
+    private static final class LegacyFieldIgnoringConverter extends RobustReflectionConverter {
+        private final Class<?> targetType;
+        private final Set<String> omittedFields;
+
+        LegacyFieldIgnoringConverter(Mapper mapper,
+                                     ReflectionProvider reflectionProvider,
+                                     Class<?> targetType,
+                                     Set<String> omittedFields) {
+            super(mapper, reflectionProvider);
+            this.targetType = targetType;
+            this.omittedFields = omittedFields;
+        }
+
+        @Override
+        public boolean canConvert(Class type) {
+            return targetType == type;
+        }
+
+        @Override
+        public Object doUnmarshal(Object result,
+                                  HierarchicalStreamReader reader,
+                                  UnmarshallingContext context) {
+            return super.doUnmarshal(result, new OmittedChildSkippingReader(reader, omittedFields), context);
+        }
+    }
+
+    private static final class OmittedChildSkippingReader extends ReaderWrapper {
+        private final Set<String> omittedFields;
+        private int depth = 0;
+        private boolean peekedAtValidChild = false;
+
+        OmittedChildSkippingReader(HierarchicalStreamReader reader, Set<String> omittedFields) {
+            super(reader);
+            this.omittedFields = omittedFields;
+        }
+
+        @Override
+        public boolean hasMoreChildren() {
+            if (depth > 0) {
+                return super.hasMoreChildren();
+            }
+            if (peekedAtValidChild) {
+                return true;
+            }
+            while (super.hasMoreChildren()) {
+                super.moveDown();
+                if (!omittedFields.contains(super.getNodeName())) {
+                    peekedAtValidChild = true;
+                    return true;
+                }
+                skipSubtree();
+                super.moveUp();
+            }
+            return false;
+        }
+
+        @Override
+        public void moveDown() {
+            depth++;
+            if (depth == 1 && peekedAtValidChild) {
+                peekedAtValidChild = false;
+                return;
+            }
+            super.moveDown();
+        }
+
+        @Override
+        public void moveUp() {
+            super.moveUp();
+            depth--;
+        }
+
+        @Override
+        public String peekNextChild() {
+            if (depth > 0) {
+                return super.peekNextChild();
+            }
+            return hasMoreChildren() ? wrapped.getNodeName() : null;
+        }
+
+        private void skipSubtree() {
+            while (wrapped.hasMoreChildren()) {
+                wrapped.moveDown();
+                skipSubtree();
+                wrapped.moveUp();
+            }
         }
     }
 
     @Override
     public synchronized void load() {
-        registerLegacyOmittedFields();
+        registerLegacyOmittedFieldsOnJenkinsXStream();
+        try {
+            XmlFile configFile = getConfigFile();
+            if (configFile != null) {
+                registerLegacyOmittedFieldsOnConfigXStream(configFile.getXStream());
+            }
+        } catch (IllegalStateException ignored) {
+            // Jenkins instance unavailable during standalone unit invocation
+        }
         super.load();
     }
 
