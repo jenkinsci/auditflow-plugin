@@ -146,6 +146,10 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     private boolean enableAlertEngine = false;
     private Boolean enableEmailAlerts = false;
     private String alertEmailAddresses = "";
+    private String emailEnvironmentIdentifier = "";
+    private String emailSignature = EmailDispatcher.DEFAULT_EMAIL_SIGNATURE;
+    private Boolean enableCriticalEmailAlerts = false;
+    private String emailAlertFilter = "";
     private boolean enableComplianceReports = false;
     private Boolean enableWebhookAlerts = false;
     private String webhookUrl = "";
@@ -201,6 +205,10 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         if (maskEmailAddresses == null) maskEmailAddresses = false;
         if (maskCreditCards == null) maskCreditCards = true;
         if (enableEmailAlerts == null) enableEmailAlerts = false;
+        if (emailEnvironmentIdentifier == null) emailEnvironmentIdentifier = "";
+        if (emailSignature == null) emailSignature = EmailDispatcher.DEFAULT_EMAIL_SIGNATURE;
+        if (enableCriticalEmailAlerts == null) enableCriticalEmailAlerts = false;
+        if (emailAlertFilter == null) emailAlertFilter = "";
         if (enableWebhookAlerts == null) enableWebhookAlerts = false;
         if (enableMultiWebhook == null) enableMultiWebhook = true;
         if (webhookEndpoints == null) webhookEndpoints = new CopyOnWriteArrayList<>();
@@ -388,8 +396,25 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
             emailAlertsBlock = getOptionalBlock(json, "enableEmailAlerts");
         }
         setEnableEmailAlerts(isOptionalBlockEnabled(anomalyConfig, "enableEmailAlerts") || isOptionalBlockEnabled(json, "enableEmailAlerts"));
-        JSONObject emailAlertsConfig = emailAlertsBlock != null ? emailAlertsBlock : (anomalyConfig.has("alertEmailAddresses") ? anomalyConfig : json);
-        if (emailAlertsConfig.has("alertEmailAddresses")) setAlertEmailAddresses(emailAlertsConfig.optString("alertEmailAddresses", alertEmailAddresses));
+        JSONObject emailAlertsConfig = emailAlertsBlock != null ? emailAlertsBlock
+                : (anomalyConfig.has("alertEmailAddresses") || anomalyConfig.has("emailEnvironmentIdentifier") ? anomalyConfig : json);
+        if (emailAlertsConfig.has("alertEmailAddresses")) {
+            setAlertEmailAddresses(emailAlertsConfig.optString("alertEmailAddresses", alertEmailAddresses));
+        }
+        if (emailAlertsConfig.has("emailEnvironmentIdentifier")) {
+            setEmailEnvironmentIdentifier(emailAlertsConfig.optString("emailEnvironmentIdentifier", emailEnvironmentIdentifier));
+        }
+        if (emailAlertsConfig.has("emailSignature")) {
+            setEmailSignature(emailAlertsConfig.optString("emailSignature", ""));
+        }
+        if (emailAlertsBlock != null) {
+            setEnableCriticalEmailAlerts(emailAlertsConfig.optBoolean("enableCriticalEmailAlerts", false));
+        } else if (emailAlertsConfig.has("enableCriticalEmailAlerts")) {
+            setEnableCriticalEmailAlerts(emailAlertsConfig.optBoolean("enableCriticalEmailAlerts", false));
+        }
+        if (emailAlertsConfig.has("emailAlertFilter")) {
+            setEmailAlertFilter(emailAlertsConfig.optString("emailAlertFilter", emailAlertFilter));
+        }
 
         JSONObject webhookAlertsBlock = getOptionalBlock(anomalyConfig, "enableWebhookAlerts");
         if (webhookAlertsBlock == null) {
@@ -799,6 +824,26 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         this.alertEmailAddresses = alertEmailAddresses;
     }
 
+    @DataBoundSetter
+    public void setEmailEnvironmentIdentifier(String emailEnvironmentIdentifier) {
+        this.emailEnvironmentIdentifier = emailEnvironmentIdentifier != null ? emailEnvironmentIdentifier.trim() : "";
+    }
+
+    @DataBoundSetter
+    public void setEmailSignature(String emailSignature) {
+        this.emailSignature = emailSignature != null ? emailSignature : "";
+    }
+
+    @DataBoundSetter
+    public void setEnableCriticalEmailAlerts(boolean enableCriticalEmailAlerts) {
+        this.enableCriticalEmailAlerts = enableCriticalEmailAlerts;
+    }
+
+    @DataBoundSetter
+    public void setEmailAlertFilter(String emailAlertFilter) {
+        this.emailAlertFilter = emailAlertFilter != null ? emailAlertFilter.trim() : "";
+    }
+
     //add
     @DataBoundSetter
     public void setWebhookUrl(String webhookUrl) {
@@ -979,6 +1024,10 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     public boolean isEnableAlertEngine() { return enableAlertEngine; }
     public boolean isEnableEmailAlerts() { return enableEmailAlerts; }
     public String getAlertEmailAddresses() { return alertEmailAddresses != null ? alertEmailAddresses : ""; }
+    public String getEmailEnvironmentIdentifier() { return emailEnvironmentIdentifier != null ? emailEnvironmentIdentifier : ""; }
+    public String getEmailSignature() { return emailSignature != null ? emailSignature : EmailDispatcher.DEFAULT_EMAIL_SIGNATURE; }
+    public boolean isEnableCriticalEmailAlerts() { return enableCriticalEmailAlerts != null && enableCriticalEmailAlerts; }
+    public String getEmailAlertFilter() { return emailAlertFilter != null ? emailAlertFilter : ""; }
     public boolean isEnableComplianceReports() { return enableComplianceReports; }
     public boolean isEnableWebhookAlerts() { return enableWebhookAlerts; }
     public String getWebhookUrl() { return webhookUrl != null ? webhookUrl : ""; }
@@ -1025,6 +1074,19 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
             jenkins.checkPermission(Jenkins.ADMINISTER);
         }
         return WebhookEndpoint.testWebhookConnection(webhookUrl);
+    }
+
+    @POST
+    public FormValidation doTestEmailAlert(
+            @QueryParameter String alertEmailAddresses,
+            @QueryParameter String emailEnvironmentIdentifier,
+            @QueryParameter String emailSignature) {
+        Jenkins jenkins = Jenkins.getInstanceOrNull();
+        if (jenkins != null) {
+            jenkins.checkPermission(Jenkins.ADMINISTER);
+        }
+        return EmailDispatcher.getInstance().sendTestEmail(
+                alertEmailAddresses, emailEnvironmentIdentifier, emailSignature);
     }
 
     public boolean isEnableRiskLevels() { return enableRiskLevels; }

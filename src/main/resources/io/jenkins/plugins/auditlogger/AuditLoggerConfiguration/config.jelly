@@ -1,6 +1,7 @@
 <?jelly escape-by-default='true'?>
 <j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form" xmlns:st="jelly:stapler">
     <st:adjunct includes="io.jenkins.plugins.auditlogger.AuditLoggerConfiguration.auditflow-timezone-picker"/>
+    <st:adjunct includes="io.jenkins.plugins.auditlogger.WebhookEndpoint.auditflow-event-picker"/>
 
     <f:section title="AuditFlow Configuration">
         <f:block>
@@ -119,6 +120,37 @@
                      description="Comma-separated recipients for security alerts, for example: secops@example.com, admins@example.com">
                 <f:textbox name="alertEmailAddresses" value="${descriptor.getAlertEmailAddresses()}"/>
             </f:entry>
+            <f:entry title="Environment / Controller identifier"
+                     description="Optional label prepended to the email subject (for example: PROD Jenkins, NPROD Jenkins). Leave blank for no prefix.">
+                <f:textbox name="emailEnvironmentIdentifier" value="${descriptor.getEmailEnvironmentIdentifier()}"/>
+            </f:entry>
+            <f:entry title="Email signature"
+                     description="Footer signature appended to alert emails (default: Jenkins Platform). Leave blank to omit the footer.">
+                <f:textarea name="emailSignature" value="${descriptor.getEmailSignature()}"/>
+            </f:entry>
+            <f:entry title="Enable alerts for Critical audit events"
+                     description="When checked, CRITICAL direct audit events (such as script console access, security config updates, or restarts) also trigger email alerts.">
+                <f:checkbox name="enableCriticalEmailAlerts" checked="${descriptor.isEnableCriticalEmailAlerts()}"/>
+            </f:entry>
+            <f:entry title="Alert types &amp; categories filter"
+                     description="Search and select alert types or categories to email. Leave empty to send all anomaly alerts (and all CRITICAL audit events when enabled above).">
+                <div class="auditflow-event-picker" data-picker-mode="email">
+                    <input type="hidden" name="emailAlertFilter" class="auditflow-event-picker__value" value="${descriptor.getEmailAlertFilter()}" />
+                    <div class="auditflow-event-picker__box">
+                        <span class="auditflow-event-picker__chips"></span>
+                        <input type="text"
+                               class="auditflow-event-picker__input"
+                               placeholder="Type to search &amp; add alert types or categories (default: all)..."
+                               autocomplete="off"
+                               spellcheck="false" />
+                    </div>
+                    <div class="auditflow-event-picker__menu" style="display: none;"></div>
+                </div>
+            </f:entry>
+            <f:validateButton title="Send Test Email"
+                              progress="Sending test email..."
+                              method="testEmailAlert"
+                              with="alertEmailAddresses,emailEnvironmentIdentifier,emailSignature" />
         </f:optionalBlock>
         <f:optionalBlock title="Webhook notifications (send alerts to external webhook endpoints such as Slack or Microsoft Teams)"
                          name="enableWebhookAlerts"

@@ -234,6 +234,15 @@ public class AuditLogStorage {
             LOGGER.log(Level.FINE, "Direct audit log webhook dispatch failed for entry", e);
         }
 
+        // Optional non-blocking email notification for critical direct audit events
+        try {
+            if (config != null && config.isEnableEmailAlerts() && config.isEnableCriticalEmailAlerts()) {
+                EmailDispatcher.getInstance().dispatchAuditLog(entry, config);
+            }
+        } catch (Exception e) {
+            LOGGER.log(Level.FINE, "Direct critical audit log email dispatch failed for entry", e);
+        }
+
         // Queue for async disk write (lock-free)
         writeQueue.offer(entry);
         int queueLen = writeQueueSize.incrementAndGet();

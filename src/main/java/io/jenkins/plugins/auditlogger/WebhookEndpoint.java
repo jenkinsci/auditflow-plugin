@@ -263,37 +263,45 @@ public class WebhookEndpoint extends AbstractDescribableImpl<WebhookEndpoint> im
         }
 
         // Tag / Included Events Filter check (unified OR-based evaluation)
-        if (actionFilter != null && !actionFilter.trim().isEmpty()) {
-            Set<String> tags = Arrays.stream(actionFilter.split(","))
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .map(s -> s.toUpperCase(Locale.ENGLISH))
-                    .collect(Collectors.toSet());
+        return matchesActionFilter(actionFilter, eventType, action);
+    }
 
-            if (!tags.isEmpty()) {
-                String actUpper = action != null ? action.trim().toUpperCase(Locale.ENGLISH) : "";
-                String normalizedAct = actUpper.startsWith("[CLI] ") ? actUpper.substring(6).trim() : actUpper;
-                boolean matched = false;
+    /**
+     * Evaluates a comma-separated tag/category filter against an event.
+     * Blank filters match all events.
+     *
+     * @param actionFilter comma-separated category/action tags
+     * @param eventType event type ("ANOMALY" or "AUDIT_LOG")
+     * @param action anomaly type name or audit action name
+     * @return true if the event matches the filter (or filter is blank)
+     */
+    public static boolean matchesActionFilter(String actionFilter, String eventType, String action) {
+        if (actionFilter == null || actionFilter.trim().isEmpty()) {
+            return true;
+        }
+        Set<String> tags = Arrays.stream(actionFilter.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .map(s -> s.toUpperCase(Locale.ENGLISH))
+                .collect(Collectors.toSet());
 
-                for (String tag : tags) {
-                    if (tag.startsWith("CATEGORY:")) {
-                        if (isCategoryTagMatched(tag, eventType, actUpper)) {
-                            matched = true;
-                            break;
-                        }
-                    } else if (!actUpper.isEmpty() && (actUpper.equals(tag) || normalizedAct.equals(tag))) {
-                        matched = true;
-                        break;
-                    }
-                }
-
-                if (!matched) {
-                    return false;
-                }
-            }
+        if (tags.isEmpty()) {
+            return true;
         }
 
-        return true;
+        String actUpper = action != null ? action.trim().toUpperCase(Locale.ENGLISH) : "";
+        String normalizedAct = actUpper.startsWith("[CLI] ") ? actUpper.substring(6).trim() : actUpper;
+
+        for (String tag : tags) {
+            if (tag.startsWith("CATEGORY:")) {
+                if (isCategoryTagMatched(tag, eventType, actUpper)) {
+                    return true;
+                }
+            } else if (!actUpper.isEmpty() && (actUpper.equals(tag) || normalizedAct.equals(tag))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

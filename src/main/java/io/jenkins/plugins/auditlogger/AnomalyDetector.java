@@ -6,8 +6,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -22,9 +20,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import hudson.tasks.Mailer;
-import jakarta.mail.Message;
-import jakarta.mail.Transport;
-import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 
 /**
@@ -411,7 +406,7 @@ public class AnomalyDetector {
 
         AuditLoggerConfiguration currentConfig = resolveConfig(config);
         if (currentConfig != null && currentConfig.isEnableEmailAlerts()) {
-            sendEmailNotification(alert, currentConfig.getAlertEmailAddresses());
+            sendEmailNotification(alert, currentConfig);
         }
         if (currentConfig != null && currentConfig.isEnableWebhookAlerts()) {
             List<WebhookEndpoint> endpoints = currentConfig.resolveActiveEndpoints(
@@ -657,65 +652,43 @@ public class AnomalyDetector {
         }
     }
 
-    private void sendEmailNotification(AnomalyAlert alert, String emailAddresses) {
-        if (emailAddresses == null || emailAddresses.trim().isEmpty()) {
+    private void sendEmailNotification(AnomalyAlert alert, AuditLoggerConfiguration config) {
+        if (config == null || !EmailDispatcher.shouldSendEmail(
+                config,
+                "ANOMALY",
+                alert != null ? alert.severity : "",
+                alert != null && alert.type != null ? alert.type.name() : "")) {
             return;
         }
-        
+
+        String emailAddresses = config.getAlertEmailAddresses();
         // Validate alert and email addresses
         List<String> alertErrors = AnomalyAlertValidator.validateAlert(alert);
         List<String> emailErrors = AnomalyAlertValidator.validateEmailAddresses(emailAddresses);
-        
+
         List<String> criticalErrors = new ArrayList<>();
         criticalErrors.addAll(AnomalyAlertValidator.getCriticalErrors(alertErrors));
         criticalErrors.addAll(AnomalyAlertValidator.getCriticalErrors(emailErrors));
-        
+
         if (!criticalErrors.isEmpty()) {
             LOGGER.warning("Email validation failed: " + String.join("; ", criticalErrors));
             return;
         }
-        
+
         try {
             Mailer.DescriptorImpl mailerDescriptor = Mailer.descriptor();
             if (mailerDescriptor == null) {
                 LOGGER.warning("Mailer plugin is not available. Cannot send anomaly email.");
                 return;
             }
-            
-            // Note: Mailer.descriptor().createSession() uses the Jenkins global SMTP config
-            MimeMessage msg = new MimeMessage(mailerDescriptor.createSession());
-            msg.setSubject("Suspicious login attempts detected in Jenkins");
-            
-            // Format timestamp for readability
-            String formattedTimestamp = formatTimestamp(alert.timestamp);
-            
-            String jenkinsUrl = "";
-            jenkins.model.Jenkins instance = jenkins.model.Jenkins.getInstanceOrNull();
-            if (instance != null) {
-                String rootUrl = instance.getRootUrl();
-                if (rootUrl != null) {
-                    jenkinsUrl = rootUrl;
-                }
-            }
-            
-            // Enhanced email body with professional formatting
-            String emailBody = formatAnomalyEmailBody(alert, formattedTimestamp, jenkinsUrl);
-            msg.setText(emailBody);
-            
-            String adminAddress = mailerDescriptor.getAdminAddress();
-            if (adminAddress != null && !adminAddress.trim().isEmpty()) {
-                msg.setFrom(new InternetAddress(adminAddress));
-            } else {
-                msg.setFrom(new InternetAddress("auditflow@localhost"));
-            }
 
-            for (String to : emailAddresses.split(",")) {
-                if (!to.trim().isEmpty()) {
-                    msg.addRecipient(Message.RecipientType.TO, new InternetAddress(to.trim()));
-                }
-            }
+            String jenkinsUrl = EmailDispatcher.getJenkinsRootUrl();
+            String subject = EmailDispatcher.buildAnomalySubject(alert, config);
+            String emailBody = EmailDispatcher.buildAnomalyBody(alert, config, jenkinsUrl);
+            MimeMessage msg = EmailDispatcher.getInstance().buildMimeMessage(
+                    mailerDescriptor, emailAddresses, subject, emailBody);
             sendEmail(msg);
-            LOGGER.info("Successfully sent anomaly email alert to " + emailAddresses);
+            LOGGER.fine("Queued anomaly email alert for " + emailAddresses);
         } catch (Exception e) {
             LOGGER.log(Level.SEVERE, "Failed to send anomaly email alert", e);
         }
@@ -723,7 +696,7 @@ public class AnomalyDetector {
 
     /** Protected for testing */
     protected void sendEmail(MimeMessage msg) throws Exception {
-        Transport.send(msg);
+        EmailDispatcher.getInstance().enqueue(msg);
     }
 
     private void sendWebhookNotification(AnomalyAlert alert, String webhookUrl) {
@@ -790,33 +763,6 @@ public class AnomalyDetector {
 
     private static String escapeJson(String s) {
         return WebhookDispatcher.escapeJson(s);
-    }
-    
-    /**
-     * Formats an anomaly alert into a professional email body.
-     * @param alert the anomaly alert
-     * @param formattedTimestamp the formatted timestamp string
-     * @param jenkinsUrl the Jenkins instance URL
-     * @return formatted email body
-     */
-    private String formatAnomalyEmailBody(AnomalyAlert alert, String formattedTimestamp, String jenkinsUrl) {
-        StringBuilder body = new StringBuilder();
-
-        body.append("Anomaly Detected in Jenkins AuditFlow\n\n");
-        if (jenkinsUrl != null && !jenkinsUrl.trim().isEmpty()) {
-            body.append("Jenkins URL: ").append(jenkinsUrl).append("\n\n");
-        }
-        body.append("Type: ").append(getReadableAnomalyType(alert.type)).append("\n");
-        body.append("Severity: ").append(alert.severity).append("\n");
-        body.append("User: ").append(alert.user).append("\n");
-        body.append("Timestamp: ").append(formattedTimestamp).append("\n\n");
-        
-        body.append("Details:\n");
-        body.append(alert.details).append("\n\n");
-
-        body.append("Review the AuditFlow logs in Jenkins for additional details.\n");
-
-        return body.toString();
     }
     
     /**
@@ -917,7 +863,7 @@ public class AnomalyDetector {
      * @param type the anomaly type
      * @return readable description
      */
-    private String getReadableAnomalyType(AnomalyType type) {
+    static String getReadableAnomalyType(AnomalyType type) {
         if (type == null) {
             return "Anomaly Alert";
         }
@@ -942,23 +888,6 @@ public class AnomalyDetector {
                 return "Credential Exposure Risk";
             default:
                 return type.name();
-        }
-    }
-    
-    /**
-     * Formats a timestamp in milliseconds to ISO 8601 format with timezone.
-     * @param timestamp the timestamp in milliseconds since epoch
-     * @return formatted timestamp string
-     */
-    private String formatTimestamp(long timestamp) {
-        try {
-            Instant instant = Instant.ofEpochMilli(timestamp);
-            ZoneId zoneId = ZoneId.of("UTC");
-            DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss Z")
-                    .withZone(zoneId);
-            return formatter.format(instant) + " UTC";
-        } catch (Exception e) {
-            return new java.util.Date(timestamp).toString();
         }
     }
 }

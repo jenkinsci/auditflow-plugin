@@ -451,6 +451,71 @@ class AuditLoggerConfigurationTest {
                 "Checking Enable automatic log rotation in UI must persist true");
     }
 
+    @Test
+    void emailCustomizationDefaultsAndXmlMigrationPreserveBlankSignature(JenkinsRule j) throws Exception {
+        Path xmlPath = j.jenkins.getRootDir().toPath()
+                .resolve("io.jenkins.plugins.auditlogger.AuditLoggerConfiguration.xml");
+
+        // Legacy XML without emailSignature should migrate to "Jenkins Platform"
+        Files.writeString(xmlPath,
+                "<?xml version='1.1' encoding='UTF-8'?>\n"
+                        + "<io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n"
+                        + "  <enableEmailAlerts>true</enableEmailAlerts>\n"
+                        + "  <alertEmailAddresses>secops@example.com</alertEmailAddresses>\n"
+                        + "</io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n",
+                StandardCharsets.UTF_8);
+
+        AuditLoggerConfiguration migrated = new AuditLoggerConfiguration();
+        assertEquals("", migrated.getEmailEnvironmentIdentifier());
+        assertEquals("Jenkins Platform", migrated.getEmailSignature());
+        assertFalse(migrated.isEnableCriticalEmailAlerts());
+        assertEquals("", migrated.getEmailAlertFilter());
+
+        // Intentionally clearing signature to "" must persist across reload
+        migrated.setEmailSignature("");
+        migrated.setEmailEnvironmentIdentifier("NPROD Jenkins");
+        migrated.setEnableCriticalEmailAlerts(true);
+        migrated.setEmailAlertFilter("BRUTE_FORCE_LOGIN, SCRIPT_CONSOLE_ACCESS");
+        migrated.save();
+
+        AuditLoggerConfiguration reloaded = new AuditLoggerConfiguration();
+        assertEquals("NPROD Jenkins", reloaded.getEmailEnvironmentIdentifier());
+        assertEquals("", reloaded.getEmailSignature());
+        assertTrue(reloaded.isEnableCriticalEmailAlerts());
+        assertEquals("BRUTE_FORCE_LOGIN, SCRIPT_CONSOLE_ACCESS", reloaded.getEmailAlertFilter());
+    }
+
+    @Test
+    void configurePageRendersAndPersistsEmailCustomizationFields(JenkinsRule j) throws Exception {
+        JenkinsRule.WebClient webClient = j.createWebClient();
+        HtmlPage page = webClient.goTo("configure");
+        String html = page.getWebResponse().getContentAsString();
+
+        assertTrue(html.contains("Environment / Controller identifier"));
+        assertTrue(html.contains("Email signature"));
+        assertTrue(html.contains("Enable alerts for Critical audit events"));
+        assertTrue(html.contains("Alert types & categories filter"),
+                "Expected picker title in configure HTML");
+        assertTrue(html.contains("Send Test Email"));
+
+        HtmlForm form = page.getFormByName("config");
+        ((HtmlCheckBoxInput) form.getInputByName("enableEmailAlerts")).setChecked(true);
+        form.getInputByName("alertEmailAddresses").setValue("secops@example.com");
+        form.getInputByName("emailEnvironmentIdentifier").setValue("PROD Jenkins");
+        form.getTextAreaByName("emailSignature").setText("Platform Security Team");
+        ((HtmlCheckBoxInput) form.getInputByName("enableCriticalEmailAlerts")).setChecked(true);
+        form.getInputByName("emailAlertFilter").setValue("ADMIN_PRIVILEGE_CHANGE, SCRIPT_CONSOLE_ACCESS");
+        j.submit(form);
+
+        AuditLoggerConfiguration saved = AuditLoggerConfiguration.get();
+        assertTrue(saved.isEnableEmailAlerts());
+        assertEquals("secops@example.com", saved.getAlertEmailAddresses());
+        assertEquals("PROD Jenkins", saved.getEmailEnvironmentIdentifier());
+        assertEquals("Platform Security Team", saved.getEmailSignature());
+        assertTrue(saved.isEnableCriticalEmailAlerts());
+        assertEquals("ADMIN_PRIVILEGE_CHANGE, SCRIPT_CONSOLE_ACCESS", saved.getEmailAlertFilter());
+    }
+
     private static JSONObject findOption(JSONArray options, String id) {
         for (int index = 0; index < options.size(); index++) {
             JSONObject option = options.getJSONObject(index);

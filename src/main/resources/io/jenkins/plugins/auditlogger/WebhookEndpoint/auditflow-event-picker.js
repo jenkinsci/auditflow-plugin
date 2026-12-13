@@ -25,6 +25,8 @@
         { id: 'SYSTEM_RESTART', label: 'System Restart', type: 'action', scope: 'audit', severity: 'CRITICAL', desc: 'Jenkins controller restart' },
         { id: 'SECURITY_REALM_CHANGED', label: 'Security Realm Changed', type: 'action', scope: 'audit', severity: 'CRITICAL', desc: 'Authentication realm updated' },
         { id: 'AUTH_STRATEGY_CHANGED', label: 'Authorization Strategy Changed', type: 'action', scope: 'audit', severity: 'CRITICAL', desc: 'Role / permissions strategy modified' },
+        { id: 'SECURITY_CONFIG_UPDATED', label: 'Security Config Updated', type: 'action', scope: 'audit', severity: 'CRITICAL', desc: 'Global security settings updated' },
+        { id: 'NODE_LAUNCH_FAILURE', label: 'Node Launch Failure', type: 'action', scope: 'audit', severity: 'CRITICAL', desc: 'Build agent launch or connection failed' },
         { id: 'CREDENTIAL_DELETED', label: 'Credential Deleted', type: 'action', scope: 'audit', severity: 'HIGH', desc: 'Secret removed from credential store' },
         { id: 'JOB_DELETED', label: 'Job Deleted', type: 'action', scope: 'audit', severity: 'HIGH', desc: 'Pipeline or project deleted' },
         { id: 'BUILD_FAILURE', label: 'Build Failure', type: 'action', scope: 'audit', severity: 'HIGH', desc: 'Pipeline or project build failed' },
@@ -53,6 +55,9 @@
     var initializedPickers = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;
 
     function findScopeSelect(container) {
+        if (container.dataset && container.dataset.pickerMode === 'email') {
+            return null;
+        }
         var chunk = container.closest ? container.closest('.repeated-chunk, tr[name*="webhookEndpoints"], div[name*="webhookEndpoints"]') : null;
         if (chunk) {
             var sel = chunk.querySelector('select[name*="scope"]');
@@ -60,6 +65,7 @@
         }
         var current = container.parentElement;
         while (current && current !== document.body) {
+            if (current.getAttribute && current.getAttribute('name') === 'enableEmailAlerts') break;
             var select = current.querySelector('select[name*="scope"]');
             if (select) {
                 return select;
@@ -71,6 +77,9 @@
     }
 
     function findMinSeveritySelect(container) {
+        if (container.dataset && container.dataset.pickerMode === 'email') {
+            return null;
+        }
         var chunk = container.closest ? container.closest('.repeated-chunk, tr[name*="webhookEndpoints"], div[name*="webhookEndpoints"]') : null;
         if (chunk) {
             var sel = chunk.querySelector('select[name*="minSeverity"]');
@@ -78,6 +87,7 @@
         }
         var current = container.parentElement;
         while (current && current !== document.body) {
+            if (current.getAttribute && current.getAttribute('name') === 'enableEmailAlerts') break;
             var select = current.querySelector('select[name*="minSeverity"]');
             if (select) {
                 return select;
@@ -86,6 +96,18 @@
             current = current.parentElement;
         }
         return null;
+    }
+
+    function findCriticalEmailCheckbox(container) {
+        if (!container.dataset || container.dataset.pickerMode !== 'email') {
+            return null;
+        }
+        var block = container.closest ? container.closest('[name="enableEmailAlerts"], form') : null;
+        if (block) {
+            var cb = block.querySelector('input[type="checkbox"][name="enableCriticalEmailAlerts"]');
+            if (cb) return cb;
+        }
+        return document.querySelector('input[type="checkbox"][name="enableCriticalEmailAlerts"]');
     }
 
     function initEventPicker(container) {
@@ -127,13 +149,24 @@
             }
         }
 
+        var isEmailMode = container.dataset && container.dataset.pickerMode === 'email';
         var scopeSelect = findScopeSelect(container);
         var minSeveritySelect = findMinSeveritySelect(container);
+        var criticalCheckbox = findCriticalEmailCheckbox(container);
         var highlightedIndex = -1;
         var currentFiltered = [];
         var navigableNodes = [];
 
         function refreshSelects() {
+            if (isEmailMode) {
+                if (!criticalCheckbox) {
+                    criticalCheckbox = findCriticalEmailCheckbox(container);
+                    if (criticalCheckbox) {
+                        criticalCheckbox.addEventListener('change', onEmailCriticalChange);
+                    }
+                }
+                return;
+            }
             if (!scopeSelect) {
                 scopeSelect = findScopeSelect(container);
                 if (scopeSelect) {
@@ -148,12 +181,23 @@
             }
         }
 
+        function isCriticalEmailEnabled() {
+            refreshSelects();
+            return Boolean(criticalCheckbox && criticalCheckbox.checked);
+        }
+
         function getCurrentScope() {
+            if (isEmailMode) {
+                return isCriticalEmailEnabled() ? 'ALL_ALERTS' : 'ANOMALIES_ONLY';
+            }
             refreshSelects();
             return (scopeSelect && scopeSelect.value) ? scopeSelect.value : 'ALL_ALERTS';
         }
 
         function getCurrentMinSeverity() {
+            if (isEmailMode) {
+                return 'CRITICAL';
+            }
             refreshSelects();
             return (minSeveritySelect && minSeveritySelect.value) ? minSeveritySelect.value.toUpperCase() : 'ALL';
         }
@@ -191,20 +235,36 @@
                     var label = meta ? meta.label : tagId;
                     var itemSev = meta && meta.severity ? meta.severity : null;
                     var itemScore = itemSev && SEVERITY_SCORES[itemSev] !== undefined ? SEVERITY_SCORES[itemSev] : null;
-                    var isBelowThreshold = itemScore !== null && itemScore < currentMinScore;
+                    var warnText = null;
+                    var warnTitle = null;
+                    if (isEmailMode) {
+                        var itemScope = meta ? meta.scope : (tagId.indexOf('CATEGORY:') === 0 ? 'audit' : 'audit');
+                        if (itemScope === 'audit') {
+                            if (!isCriticalEmailEnabled()) {
+                                warnText = '⚠ Critical off';
+                                warnTitle = 'Enable Critical audit events above for direct audit events to trigger emails.';
+                            } else if (itemScore !== null && itemScore < SEVERITY_SCORES['CRITICAL']) {
+                                warnText = '⚠ < CRITICAL';
+                                warnTitle = 'Direct audit email alerts only fire for CRITICAL events (this item is ' + itemSev + ').';
+                            }
+                        }
+                    } else if (itemScore !== null && itemScore < currentMinScore) {
+                        warnText = '⚠ < ' + currentMinSev;
+                        warnTitle = 'This event severity (' + itemSev + ') is below the endpoint minimum severity (' + currentMinSev + ') and will not be dispatched.';
+                    }
 
                     var chip = document.createElement('span');
-                    chip.className = 'auditflow-event-chip auditflow-event-chip--' + type + (isBelowThreshold ? ' auditflow-event-chip--warning' : '');
+                    chip.className = 'auditflow-event-chip auditflow-event-chip--' + type + (warnText ? ' auditflow-event-chip--warning' : '');
 
                     var text = document.createElement('span');
                     text.textContent = label;
                     chip.appendChild(text);
 
-                    if (isBelowThreshold) {
+                    if (warnText) {
                         var warnBadge = document.createElement('span');
                         warnBadge.className = 'auditflow-event-chip__warn-badge';
-                        warnBadge.textContent = '⚠ < ' + currentMinSev;
-                        warnBadge.title = 'This event severity (' + itemSev + ') is below the endpoint minimum severity (' + currentMinSev + ') and will not be dispatched.';
+                        warnBadge.textContent = warnText;
+                        warnBadge.title = warnTitle;
                         chip.appendChild(warnBadge);
                     }
 
@@ -300,7 +360,9 @@
                 }
 
                 var itemScore = item.severity && SEVERITY_SCORES[item.severity] !== undefined ? SEVERITY_SCORES[item.severity] : 0;
-                var isBelow = itemScore < minScore;
+                var isBelow = isEmailMode
+                    ? (item.scope === 'audit' && itemScore < SEVERITY_SCORES['CRITICAL'])
+                    : (itemScore < minScore);
 
                 if (!q) {
                     // Empty query: adapt suggestions to chosen minimum severity
@@ -519,12 +581,23 @@
             }
         }
 
+        function onEmailCriticalChange() {
+            renderChips();
+            if (menu.style.display !== 'none') {
+                renderMenu();
+            }
+        }
+
         if (scopeSelect) {
             scopeSelect.addEventListener('change', onScopeChange);
         }
 
         if (minSeveritySelect) {
             minSeveritySelect.addEventListener('change', onMinSeverityChange);
+        }
+
+        if (criticalCheckbox) {
+            criticalCheckbox.addEventListener('change', onEmailCriticalChange);
         }
 
         renderChips();
