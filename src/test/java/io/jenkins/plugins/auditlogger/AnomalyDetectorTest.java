@@ -393,7 +393,7 @@ class AnomalyDetectorTest {
         assertTrue(content.contains("User: emailuser | Time:"), "Email should include user and timestamp");
         assertTrue(content.contains("Details:"), "Email should have details section");
         assertTrue(content.contains("Logs:"), "Email should include direct AuditFlow logs URL");
-        assertTrue(content.contains("Jenkins Platform"), "Email should include default signature");
+        assertTrue(content.contains("Thanks,\nJenkins Operations Team"), "Email should include default signature");
     }
 
     @Test
@@ -760,8 +760,9 @@ class AnomalyDetectorTest {
 
         jakarta.mail.internet.MimeMessage msg = sentEmails.get(0);
         String subject = msg.getSubject();
-        assertTrue(subject.contains("[PROD Jenkins] [AuditFlow] CRITICAL: Admin Privilege / Security Change - alice"),
+        assertTrue(subject.contains("[PROD Jenkins] CRITICAL: Admin Privilege / Security Change - alice"),
                 "Unexpected subject: " + subject);
+        assertTrue(!subject.contains("[AuditFlow]"), "Custom label should replace default AuditFlow label");
         assertTrue(!subject.contains("Suspicious login attempts"), "Hardcoded brute force subject must not be used");
 
         String body = msg.getContent().toString();

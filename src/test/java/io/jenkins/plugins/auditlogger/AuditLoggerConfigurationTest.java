@@ -459,7 +459,7 @@ class AuditLoggerConfigurationTest {
         Path xmlPath = j.jenkins.getRootDir().toPath()
                 .resolve("io.jenkins.plugins.auditlogger.AuditLoggerConfiguration.xml");
 
-        // Legacy XML without emailSignature should migrate to "Jenkins Platform"
+        // Legacy XML without email customization fields should migrate to defaults
         Files.writeString(xmlPath,
                 "<?xml version='1.1' encoding='UTF-8'?>\n"
                         + "<io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n"
@@ -469,13 +469,15 @@ class AuditLoggerConfigurationTest {
                 StandardCharsets.UTF_8);
 
         AuditLoggerConfiguration migrated = new AuditLoggerConfiguration();
-        assertEquals("", migrated.getEmailEnvironmentIdentifier());
-        assertEquals("Jenkins Platform", migrated.getEmailSignature());
+        assertEquals("AuditFlow", migrated.getEmailEnvironmentIdentifier());
+        assertEquals("", migrated.getEmailCustomMessage());
+        assertEquals("Thanks,\nJenkins Operations Team", migrated.getEmailSignature());
         assertFalse(migrated.isEnableCriticalEmailAlerts());
         assertEquals("", migrated.getEmailAlertFilter());
 
         // Intentionally clearing signature to "" must persist across reload
         migrated.setEmailSignature("");
+        migrated.setEmailCustomMessage("Escalate immediately to SecOps on-call.");
         migrated.setEmailEnvironmentIdentifier("NPROD Jenkins");
         migrated.setEnableCriticalEmailAlerts(true);
         migrated.setEmailAlertFilter("BRUTE_FORCE_LOGIN, SCRIPT_CONSOLE_ACCESS");
@@ -483,6 +485,7 @@ class AuditLoggerConfigurationTest {
 
         AuditLoggerConfiguration reloaded = new AuditLoggerConfiguration();
         assertEquals("NPROD Jenkins", reloaded.getEmailEnvironmentIdentifier());
+        assertEquals("Escalate immediately to SecOps on-call.", reloaded.getEmailCustomMessage());
         assertEquals("", reloaded.getEmailSignature());
         assertTrue(reloaded.isEnableCriticalEmailAlerts());
         assertEquals("BRUTE_FORCE_LOGIN, SCRIPT_CONSOLE_ACCESS", reloaded.getEmailAlertFilter());
@@ -505,6 +508,7 @@ class AuditLoggerConfigurationTest {
         ((HtmlCheckBoxInput) form.getInputByName("enableEmailAlerts")).setChecked(true);
         form.getInputByName("alertEmailAddresses").setValue("secops@example.com");
         form.getInputByName("emailEnvironmentIdentifier").setValue("PROD Jenkins");
+        form.getTextAreaByName("emailCustomMessage").setText("Please investigate promptly.");
         form.getTextAreaByName("emailSignature").setText("Platform Security Team");
         ((HtmlCheckBoxInput) form.getInputByName("enableCriticalEmailAlerts")).setChecked(true);
         form.getInputByName("emailAlertFilter").setValue("ADMIN_PRIVILEGE_CHANGE, SCRIPT_CONSOLE_ACCESS");
@@ -514,6 +518,7 @@ class AuditLoggerConfigurationTest {
         assertTrue(saved.isEnableEmailAlerts());
         assertEquals("secops@example.com", saved.getAlertEmailAddresses());
         assertEquals("PROD Jenkins", saved.getEmailEnvironmentIdentifier());
+        assertEquals("Please investigate promptly.", saved.getEmailCustomMessage());
         assertEquals("Platform Security Team", saved.getEmailSignature());
         assertTrue(saved.isEnableCriticalEmailAlerts());
         assertEquals("ADMIN_PRIVILEGE_CHANGE, SCRIPT_CONSOLE_ACCESS", saved.getEmailAlertFilter());

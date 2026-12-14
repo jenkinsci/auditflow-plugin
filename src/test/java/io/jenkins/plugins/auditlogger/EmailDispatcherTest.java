@@ -32,6 +32,7 @@ class EmailDispatcherTest {
     void testDynamicSubjectAndShortBodyWithIdentifierAndSignature(JenkinsRule j) {
         AuditLoggerConfiguration config = new AuditLoggerConfiguration();
         config.setEmailEnvironmentIdentifier("PROD Jenkins");
+        config.setEmailCustomMessage("Escalate critical security findings to Tier-2.");
         config.setEmailSignature("SecOps Platform\nOn-Call: #secops");
         config.setDisplayTimeZoneId("Asia/Kolkata");
 
@@ -44,11 +45,12 @@ class EmailDispatcherTest {
                 ts);
 
         String subject = EmailDispatcher.buildAnomalySubject(alert, config);
-        assertEquals("[PROD Jenkins] [AuditFlow] CRITICAL: Admin Privilege / Security Change - alice", subject);
+        assertEquals("[PROD Jenkins] CRITICAL: Admin Privilege / Security Change - alice", subject);
+        assertFalse(subject.contains("[AuditFlow]"));
         assertFalse(subject.contains("Suspicious login attempts"));
 
         String body = EmailDispatcher.buildAnomalyBody(alert, config, "https://jenkins.prod.example.com/");
-        assertTrue(body.contains("Alert: Admin Privilege / Security Change (CRITICAL)"));
+        assertTrue(body.startsWith("Escalate critical security findings to Tier-2.\n\nAlert: Admin Privilege / Security Change (CRITICAL)\n"));
         assertTrue(body.contains("User: alice | Time: 2026-12-12 16:00:00 IST"));
         assertTrue(body.contains("Details: Administrative permission or security configuration change detected: matrix updated"));
         assertTrue(body.contains("Logs: https://jenkins.prod.example.com/manage/auditflow-logs/"));
@@ -59,9 +61,10 @@ class EmailDispatcherTest {
     @Test
     void testOptionalIdentifierDefaultSignatureBlankSignatureAndConciseDetails(JenkinsRule j) {
         AuditLoggerConfiguration config = new AuditLoggerConfiguration();
-        // Default state: no identifier, default signature "Jenkins Platform"
-        assertEquals("", config.getEmailEnvironmentIdentifier());
-        assertEquals("Jenkins Platform", config.getEmailSignature());
+        // Default state: AuditFlow subject label, empty custom message, default Ops signature
+        assertEquals("AuditFlow", config.getEmailEnvironmentIdentifier());
+        assertEquals("", config.getEmailCustomMessage());
+        assertEquals("Thanks,\nJenkins Operations Team", config.getEmailSignature());
 
         String longDetails = "x".repeat(400);
         AnomalyAlert alert = new AnomalyAlert(
@@ -75,10 +78,17 @@ class EmailDispatcherTest {
         assertEquals("[AuditFlow] HIGH: Unusual IP Address Activity - bob", subject);
         assertFalse(subject.startsWith("[]"));
 
+        // Explicitly clearing identifier falls back to [AuditFlow]
+        config.setEmailEnvironmentIdentifier("");
+        assertEquals("[AuditFlow] HIGH: Unusual IP Address Activity - bob",
+                EmailDispatcher.buildAnomalySubject(alert, config));
+
         String body = EmailDispatcher.buildAnomalyBody(alert, config, "");
+        assertTrue(body.startsWith("Alert: Unusual IP Address Activity (HIGH)\n"));
+        assertFalse(body.contains("Your custom message goes here."));
         assertFalse(body.contains("Logs:"));
         assertTrue(body.contains("Details: " + "x".repeat(277) + "..."));
-        assertTrue(body.endsWith("--\nJenkins Platform\n"));
+        assertTrue(body.endsWith("--\nThanks,\nJenkins Operations Team\n"));
 
         // Explicitly cleared signature omits footer cleanly
         config.setEmailSignature("");
@@ -100,7 +110,8 @@ class EmailDispatcherTest {
         String subject = EmailDispatcher.buildAnomalySubject(alert, config);
         assertFalse(subject.contains("\r"));
         assertFalse(subject.contains("\n"));
-        assertTrue(subject.startsWith("[NPROD Bcc: evil@attacker.com] [AuditFlow]"));
+        assertTrue(subject.startsWith("[NPROD Bcc: evil@attacker.com] CRITICAL:"));
+        assertFalse(subject.contains("[AuditFlow]"));
     }
 
     @Test
@@ -148,6 +159,7 @@ class EmailDispatcherTest {
             config.setEnableEmailAlerts(true);
             config.setAlertEmailAddresses("secops@example.com");
             config.setEmailEnvironmentIdentifier("NPROD Jenkins");
+            config.setEmailCustomMessage("Review console activity immediately.");
             config.setEmailSignature("Audit Team");
             config.setEnableCriticalEmailAlerts(true);
             config.setEmailAlertFilter("SCRIPT_CONSOLE_ACCESS");
@@ -167,8 +179,9 @@ class EmailDispatcherTest {
 
             assertEquals(1, sent.size());
             MimeMessage msg = sent.get(0);
-            assertEquals("[NPROD Jenkins] [AuditFlow] CRITICAL: SCRIPT_CONSOLE_ACCESS - alice", msg.getSubject());
+            assertEquals("[NPROD Jenkins] CRITICAL: SCRIPT_CONSOLE_ACCESS - alice", msg.getSubject());
             String content = msg.getContent().toString();
+            assertTrue(content.startsWith("Review console activity immediately.\n\nAlert: CRITICAL Audit Event (SCRIPT_CONSOLE_ACCESS)\n"));
             assertTrue(content.contains("Alert: CRITICAL Audit Event (SCRIPT_CONSOLE_ACCESS)"));
             assertTrue(content.contains("User: alice | Target: RemotingDiagnostics"));
             assertTrue(content.contains("Details: println('hello')"));
@@ -184,29 +197,48 @@ class EmailDispatcherTest {
         List<MimeMessage> sent = new CopyOnWriteArrayList<>();
         EmailDispatcher dispatcher = new EmailDispatcher(Executors.newSingleThreadExecutor(), sent::add);
         try {
-            FormValidation missing = dispatcher.sendTestEmail("  ", "PROD Jenkins", "Jenkins Platform");
+            FormValidation missing = dispatcher.sendTestEmail(
+                    "  ", "PROD Jenkins", "", "Thanks,\nJenkins Operations Team");
             assertEquals(FormValidation.Kind.ERROR, missing.kind);
 
-            FormValidation invalid = dispatcher.sendTestEmail("not-an-email", "PROD Jenkins", "Jenkins Platform");
+            FormValidation invalid = dispatcher.sendTestEmail(
+                    "not-an-email", "PROD Jenkins", "", "Thanks,\nJenkins Operations Team");
             assertEquals(FormValidation.Kind.ERROR, invalid.kind);
 
             FormValidation ok = dispatcher.sendTestEmail(
                     "secops@example.com, admin@example.com",
                     "PROD Jenkins",
+                    "Critical cluster alert check.",
                     "Platform Team");
             assertEquals(FormValidation.Kind.OK, ok.kind);
             assertEquals(1, sent.size());
 
             MimeMessage msg = sent.get(0);
-            assertEquals("[PROD Jenkins] [AuditFlow] Test Email", msg.getSubject());
+            assertEquals(
+                    "[PROD Jenkins] CRITICAL: Brute Force Login Attempts - example-user (Test Alert)",
+                    msg.getSubject());
             String content = msg.getContent().toString();
-            assertTrue(content.contains("This is a test email from Jenkins AuditFlow."));
-            assertTrue(content.contains("currently: PROD Jenkins"));
+            assertTrue(content.startsWith("Critical cluster alert check.\n\nAlert: Brute Force Login Attempts (CRITICAL)\n"));
+            assertTrue(content.contains("User: example-user | Time: "));
+            assertTrue(content.contains("Details: 5 failed login attempts detected within 15 minutes from 203.0.113.10 (sample test alert)."));
+            assertTrue(content.contains("/manage/auditflow-logs/"));
             assertTrue(content.endsWith("--\nPlatform Team\n"));
+
+            FormValidation blankFallbackOk = dispatcher.sendTestEmail("secops@example.com", "", "", "");
+            assertEquals(FormValidation.Kind.OK, blankFallbackOk.kind);
+            assertEquals(2, sent.size());
+
+            MimeMessage fallbackMsg = sent.get(1);
+            assertEquals(
+                    "[AuditFlow] CRITICAL: Brute Force Login Attempts - example-user (Test Alert)",
+                    fallbackMsg.getSubject());
+            String fallbackContent = fallbackMsg.getContent().toString();
+            assertTrue(fallbackContent.startsWith("Your custom message goes here.\n\nAlert: Brute Force Login Attempts (CRITICAL)\n"));
+            assertTrue(fallbackContent.endsWith("--\nYour signature goes here.\n"));
 
             FormValidation failing = new EmailDispatcher(Executors.newSingleThreadExecutor(), m -> {
                 throw new RuntimeException("SMTP connection refused");
-            }).sendTestEmail("secops@example.com", "", "");
+            }).sendTestEmail("secops@example.com", "", "", "");
             assertEquals(FormValidation.Kind.ERROR, failing.kind);
             assertTrue(failing.getMessage().contains("SMTP connection refused"));
         } finally {
@@ -218,7 +250,7 @@ class EmailDispatcherTest {
     void testDoTestEmailAlertEndpointValidationAndAdminCheck(JenkinsRule j) throws Exception {
         AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
         assertEquals(FormValidation.Kind.ERROR,
-                config.doTestEmailAlert("bad-email", "PROD", "Jenkins Platform").kind);
+                config.doTestEmailAlert("bad-email", "PROD", "", "Thanks,\nJenkins Operations Team").kind);
 
         // Admin POST with invalid email should return validation error HTML
         JenkinsRule.WebClient adminWc = j.createWebClient();

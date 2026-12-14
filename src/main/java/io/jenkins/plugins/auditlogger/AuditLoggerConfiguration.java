@@ -176,7 +176,8 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     // Alerts
     private Boolean enableEmailAlerts = false;
     private String alertEmailAddresses = "";
-    private String emailEnvironmentIdentifier = "";
+    private String emailEnvironmentIdentifier = EmailDispatcher.DEFAULT_EMAIL_SUBJECT_LABEL;
+    private String emailCustomMessage = "";
     private String emailSignature = EmailDispatcher.DEFAULT_EMAIL_SIGNATURE;
     private Boolean enableCriticalEmailAlerts = false;
     private String emailAlertFilter = "";
@@ -228,7 +229,8 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         if (maskEmailAddresses == null) maskEmailAddresses = false;
         if (maskCreditCards == null) maskCreditCards = true;
         if (enableEmailAlerts == null) enableEmailAlerts = false;
-        if (emailEnvironmentIdentifier == null) emailEnvironmentIdentifier = "";
+        if (emailEnvironmentIdentifier == null) emailEnvironmentIdentifier = EmailDispatcher.DEFAULT_EMAIL_SUBJECT_LABEL;
+        if (emailCustomMessage == null) emailCustomMessage = "";
         if (emailSignature == null) emailSignature = EmailDispatcher.DEFAULT_EMAIL_SIGNATURE;
         if (enableCriticalEmailAlerts == null) enableCriticalEmailAlerts = false;
         if (emailAlertFilter == null) emailAlertFilter = "";
@@ -573,12 +575,19 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         }
         setEnableEmailAlerts(isOptionalBlockEnabled(anomalyConfig, "enableEmailAlerts") || isOptionalBlockEnabled(json, "enableEmailAlerts"));
         JSONObject emailAlertsConfig = emailAlertsBlock != null ? emailAlertsBlock
-                : (anomalyConfig.has("alertEmailAddresses") || anomalyConfig.has("emailEnvironmentIdentifier") ? anomalyConfig : json);
+                : (anomalyConfig.has("alertEmailAddresses")
+                        || anomalyConfig.has("emailEnvironmentIdentifier")
+                        || anomalyConfig.has("emailCustomMessage")
+                        || anomalyConfig.has("emailSignature")
+                        ? anomalyConfig : json);
         if (emailAlertsConfig.has("alertEmailAddresses")) {
             setAlertEmailAddresses(emailAlertsConfig.optString("alertEmailAddresses", alertEmailAddresses));
         }
         if (emailAlertsConfig.has("emailEnvironmentIdentifier")) {
             setEmailEnvironmentIdentifier(emailAlertsConfig.optString("emailEnvironmentIdentifier", emailEnvironmentIdentifier));
+        }
+        if (emailAlertsConfig.has("emailCustomMessage")) {
+            setEmailCustomMessage(emailAlertsConfig.optString("emailCustomMessage", ""));
         }
         if (emailAlertsConfig.has("emailSignature")) {
             setEmailSignature(emailAlertsConfig.optString("emailSignature", ""));
@@ -958,6 +967,13 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     }
 
     @DataBoundSetter
+    public void setEmailCustomMessage(String emailCustomMessage) {
+        this.emailCustomMessage = emailCustomMessage != null
+                ? emailCustomMessage.replace("\r\n", "\n").replace("\r", "\n").trim()
+                : "";
+    }
+
+    @DataBoundSetter
     public void setEmailSignature(String emailSignature) {
         this.emailSignature = emailSignature != null ? emailSignature : "";
     }
@@ -1127,7 +1143,8 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
 
     public boolean isEnableEmailAlerts() { return enableEmailAlerts; }
     public String getAlertEmailAddresses() { return alertEmailAddresses != null ? alertEmailAddresses : ""; }
-    public String getEmailEnvironmentIdentifier() { return emailEnvironmentIdentifier != null ? emailEnvironmentIdentifier : ""; }
+    public String getEmailEnvironmentIdentifier() { return emailEnvironmentIdentifier != null ? emailEnvironmentIdentifier : EmailDispatcher.DEFAULT_EMAIL_SUBJECT_LABEL; }
+    public String getEmailCustomMessage() { return emailCustomMessage != null ? emailCustomMessage : ""; }
     public String getEmailSignature() { return emailSignature != null ? emailSignature : EmailDispatcher.DEFAULT_EMAIL_SIGNATURE; }
     public boolean isEnableCriticalEmailAlerts() { return enableCriticalEmailAlerts != null && enableCriticalEmailAlerts; }
     public String getEmailAlertFilter() { return emailAlertFilter != null ? emailAlertFilter : ""; }
@@ -1182,13 +1199,14 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
     public FormValidation doTestEmailAlert(
             @QueryParameter String alertEmailAddresses,
             @QueryParameter String emailEnvironmentIdentifier,
+            @QueryParameter String emailCustomMessage,
             @QueryParameter String emailSignature) {
         Jenkins jenkins = Jenkins.getInstanceOrNull();
         if (jenkins != null) {
             jenkins.checkPermission(Jenkins.ADMINISTER);
         }
         return EmailDispatcher.getInstance().sendTestEmail(
-                alertEmailAddresses, emailEnvironmentIdentifier, emailSignature);
+                alertEmailAddresses, emailEnvironmentIdentifier, emailCustomMessage, emailSignature);
     }
 
     public boolean isEnableRiskLevels() { return enableRiskLevels; }

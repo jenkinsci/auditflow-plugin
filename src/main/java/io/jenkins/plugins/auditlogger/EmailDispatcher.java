@@ -33,7 +33,8 @@ import java.util.logging.Logger;
  * identifier prefixing, editable signatures, and test email validation.
  */
 public class EmailDispatcher {
-    public static final String DEFAULT_EMAIL_SIGNATURE = "Jenkins Platform";
+    public static final String DEFAULT_EMAIL_SUBJECT_LABEL = "AuditFlow";
+    public static final String DEFAULT_EMAIL_SIGNATURE = "Thanks,\nJenkins Operations Team";
 
     private static final Logger LOGGER = Logger.getLogger(EmailDispatcher.class.getName());
     private static final int MAX_QUEUE_CAPACITY = 200;
@@ -188,6 +189,16 @@ public class EmailDispatcher {
      * Builds and synchronously sends a minimal test email for configuration validation.
      */
     public FormValidation sendTestEmail(String recipients, String identifier, String signature) {
+        return sendTestEmail(recipients, identifier, null, signature);
+    }
+
+    /**
+     * Builds and synchronously sends a sample-format test email for configuration validation.
+     */
+    public FormValidation sendTestEmail(String recipients,
+                                        String identifier,
+                                        String customMessage,
+                                        String signature) {
         List<String> emailErrors = AnomalyAlertValidator.validateEmailAddresses(recipients);
         List<String> criticalErrors = AnomalyAlertValidator.getCriticalErrors(emailErrors);
         if (!criticalErrors.isEmpty()) {
@@ -203,9 +214,9 @@ public class EmailDispatcher {
                 return FormValidation.error(
                         "Jenkins SMTP server is not configured. Configure and save your SMTP server under Manage Jenkins -> System -> E-mail Notification before sending a test email.");
             }
-            String effectiveSignature = signature != null ? signature : DEFAULT_EMAIL_SIGNATURE;
+            AuditLoggerConfiguration config = getConfigSafely();
             String subject = buildTestEmailSubject(identifier);
-            String body = buildTestEmailBody(identifier, effectiveSignature);
+            String body = buildTestEmailBody(identifier, customMessage, signature, config, getJenkinsRootUrl());
             MimeMessage msg = buildMimeMessage(mailerDescriptor, recipients, subject, body);
             mailSender.send(msg);
             return FormValidation.ok("Test email sent to " + recipients.trim());
@@ -225,7 +236,7 @@ public class EmailDispatcher {
         String typeLabel = AnomalyDetector.getReadableAnomalyType(alert != null ? alert.type : null);
         String user = (alert != null && alert.user != null) ? alert.user.trim() : "";
 
-        StringBuilder base = new StringBuilder("[AuditFlow] ");
+        StringBuilder base = new StringBuilder();
         base.append(severity).append(": ").append(typeLabel);
         if (!user.isEmpty()) {
             base.append(" - ").append(user);
@@ -247,6 +258,7 @@ public class EmailDispatcher {
         String details = truncateConcise(alert != null ? alert.details : "", MAX_CONCISE_DETAILS_LENGTH);
 
         StringBuilder body = new StringBuilder();
+        appendCustomMessage(body, resolveCustomMessage(config));
         body.append("Alert: ").append(typeLabel).append(" (").append(severity).append(")\n");
         body.append("User: ").append(user).append(" | Time: ").append(formattedTime).append("\n");
         if (!details.isEmpty()) {
@@ -266,7 +278,7 @@ public class EmailDispatcher {
                 : "AUDIT_EVENT";
         String user = (entry != null && entry.getUsername() != null) ? entry.getUsername().trim() : "";
 
-        StringBuilder base = new StringBuilder("[AuditFlow] ");
+        StringBuilder base = new StringBuilder();
         base.append(severity).append(": ").append(action);
         if (!user.isEmpty()) {
             base.append(" - ").append(user);
@@ -293,6 +305,7 @@ public class EmailDispatcher {
         String formattedTime = formatTimestamp(timestampMs, config);
 
         StringBuilder body = new StringBuilder();
+        appendCustomMessage(body, resolveCustomMessage(config));
         body.append("Alert: ").append(severity).append(" Audit Event (").append(action).append(")\n");
         body.append("User: ").append(user);
         if (!target.isEmpty()) {
@@ -308,31 +321,51 @@ public class EmailDispatcher {
     }
 
     public static String buildTestEmailSubject(String identifier) {
-        return formatSubject(identifier, "[AuditFlow] Test Email");
+        return formatSubject(identifier, "CRITICAL: Brute Force Login Attempts - example-user (Test Alert)");
     }
 
     public static String buildTestEmailBody(String identifier, String signature) {
-        String cleanId = sanitizeHeaderSegment(identifier);
-        String idSummary = cleanId.isEmpty() ? "none" : cleanId;
+        return buildTestEmailBody(identifier, "", signature, null, getJenkinsRootUrl());
+    }
 
+    public static String buildTestEmailBody(String identifier, String customMessage, String signature) {
+        return buildTestEmailBody(identifier, customMessage, signature, null, getJenkinsRootUrl());
+    }
+
+    static String buildTestEmailBody(String identifier,
+                                     String customMessage,
+                                     String signature,
+                                     AuditLoggerConfiguration config,
+                                     String jenkinsUrl) {
         StringBuilder body = new StringBuilder();
-        body.append("This is a test email from Jenkins AuditFlow.\n\n");
-        body.append("How alert emails are formatted:\n");
-        body.append("- Subject: Optional identifier prefix (currently: ")
-                .append(idSummary)
-                .append(") followed by severity and alert type.\n");
-        body.append("- Content: Alert type, severity, user, time, brief details, and AuditFlow Logs link.\n");
-        appendSignature(body, signature);
+        if (customMessage != null && !customMessage.trim().isEmpty()) {
+            appendCustomMessage(body, customMessage);
+        } else {
+            body.append("Your custom message goes here.\n\n");
+        }
+
+        String formattedTime = formatTimestamp(System.currentTimeMillis(), config);
+        body.append("Alert: Brute Force Login Attempts (CRITICAL)\n");
+        body.append("User: example-user | Time: ").append(formattedTime).append("\n");
+        body.append("Details: 5 failed login attempts detected within 15 minutes from 203.0.113.10 (sample test alert).\n");
+        appendAuditLogsLine(body, jenkinsUrl);
+
+        if (signature != null && !signature.trim().isEmpty()) {
+            appendSignature(body, signature);
+        } else {
+            appendSignature(body, "Your signature goes here.");
+        }
         return body.toString();
     }
 
     public static String formatSubject(String identifier, String baseSubject) {
         String cleanId = sanitizeHeaderSegment(identifier);
+        String effectiveLabel = cleanId.isEmpty() ? DEFAULT_EMAIL_SUBJECT_LABEL : cleanId;
         String cleanBase = sanitizeHeaderSegment(baseSubject);
         if (cleanBase.isEmpty()) {
-            cleanBase = "[AuditFlow] Security Alert";
+            cleanBase = "Security Alert";
         }
-        return cleanId.isEmpty() ? cleanBase : "[" + cleanId + "] " + cleanBase;
+        return "[" + effectiveLabel + "] " + cleanBase;
     }
 
     public static String formatTimestamp(long timestampMs, AuditLoggerConfiguration config) {
@@ -406,8 +439,19 @@ public class EmailDispatcher {
         return smtpsProp != null && !smtpsProp.trim().isEmpty();
     }
 
+    private static String resolveCustomMessage(AuditLoggerConfiguration config) {
+        return config != null ? config.getEmailCustomMessage() : "";
+    }
+
     private static String resolveSignature(AuditLoggerConfiguration config) {
         return config != null ? config.getEmailSignature() : DEFAULT_EMAIL_SIGNATURE;
+    }
+
+    private static void appendCustomMessage(StringBuilder body, String customMessage) {
+        if (customMessage != null && !customMessage.trim().isEmpty()) {
+            String normalized = customMessage.replace("\r\n", "\n").replace("\r", "\n").trim();
+            body.append(normalized).append("\n\n");
+        }
     }
 
     private static void appendAuditLogsLine(StringBuilder body, String jenkinsUrl) {
@@ -445,6 +489,19 @@ public class EmailDispatcher {
             return singleLine;
         }
         return singleLine.substring(0, Math.max(0, maxLength - 3)).trim() + "...";
+    }
+
+    private static AuditLoggerConfiguration getConfigSafely() {
+        Jenkins instance = Jenkins.getInstanceOrNull();
+        if (instance == null) {
+            return null;
+        }
+        try {
+            return AuditLoggerConfiguration.get();
+        } catch (Exception e) {
+            LOGGER.log(Level.FINE, "Unable to resolve AuditLoggerConfiguration", e);
+            return null;
+        }
     }
 
     static String getJenkinsRootUrl() {

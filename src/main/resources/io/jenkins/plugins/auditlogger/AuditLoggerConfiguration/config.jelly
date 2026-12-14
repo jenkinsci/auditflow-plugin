@@ -121,11 +121,15 @@
                 <f:textbox name="alertEmailAddresses" value="${descriptor.getAlertEmailAddresses()}"/>
             </f:entry>
             <f:entry title="Environment / Controller identifier"
-                     description="Optional label prepended to the email subject (for example: PROD Jenkins, NPROD Jenkins). Leave blank for no prefix.">
+                     description="Subject label shown in brackets at the start of alert subjects (default: AuditFlow). Change to e.g. PROD Jenkins or NPROD Jenkins.">
                 <f:textbox name="emailEnvironmentIdentifier" value="${descriptor.getEmailEnvironmentIdentifier()}"/>
             </f:entry>
+            <f:entry title="Custom email message"
+                     description="Optional message included at the top of alert emails before the alert summary. Leave empty to omit.">
+                <f:textarea name="emailCustomMessage" value="${descriptor.getEmailCustomMessage()}"/>
+            </f:entry>
             <f:entry title="Email signature"
-                     description="Footer signature appended to alert emails (default: Jenkins Platform). Leave blank to omit the footer.">
+                     description="Footer signature appended to alert emails (default: Thanks, Jenkins Operations Team). Leave blank to omit the footer.">
                 <f:textarea name="emailSignature" value="${descriptor.getEmailSignature()}"/>
             </f:entry>
             <f:entry title="Enable alerts for Critical audit events"
@@ -150,7 +154,7 @@
             <f:validateButton title="Send Test Email"
                               progress="Sending test email..."
                               method="testEmailAlert"
-                              with="alertEmailAddresses,emailEnvironmentIdentifier,emailSignature" />
+                              with="alertEmailAddresses,emailEnvironmentIdentifier,emailCustomMessage,emailSignature" />
         </f:optionalBlock>
         <f:optionalBlock title="Webhook notifications (send alerts to external webhook endpoints such as Slack or Microsoft Teams)"
                          name="enableWebhookAlerts"
