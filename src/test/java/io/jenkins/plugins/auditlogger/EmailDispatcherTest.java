@@ -215,12 +215,12 @@ class EmailDispatcherTest {
 
             MimeMessage msg = sent.get(0);
             assertEquals(
-                    "[PROD Jenkins] CRITICAL: Brute Force Login Attempts - example-user (Test Alert)",
+                    "[PROD Jenkins] Sample Severity: Sample Alert Type - Sample Info (Test Alert)",
                     msg.getSubject());
             String content = msg.getContent().toString();
-            assertTrue(content.startsWith("Critical cluster alert check.\n\nAlert: Brute Force Login Attempts (CRITICAL)\n"));
+            assertTrue(content.startsWith("Critical cluster alert check.\n\nAlert: Sample Alert Type (Sample Severity)\n"));
             assertTrue(content.contains("User: example-user | Time: "));
-            assertTrue(content.contains("Details: 5 failed login attempts detected within 15 minutes from 203.0.113.10 (sample test alert)."));
+            assertTrue(content.contains("Details: This is a sample alert message preview from Jenkins AuditFlow."));
             assertTrue(content.contains("/manage/auditflow-logs/"));
             assertTrue(content.endsWith("--\nPlatform Team\n"));
 
@@ -230,11 +230,15 @@ class EmailDispatcherTest {
 
             MimeMessage fallbackMsg = sent.get(1);
             assertEquals(
-                    "[AuditFlow] CRITICAL: Brute Force Login Attempts - example-user (Test Alert)",
+                    "[AuditFlow] Sample Severity: Sample Alert Type - Sample Info (Test Alert)",
                     fallbackMsg.getSubject());
             String fallbackContent = fallbackMsg.getContent().toString();
-            assertTrue(fallbackContent.startsWith("Your custom message goes here.\n\nAlert: Brute Force Login Attempts (CRITICAL)\n"));
+            assertTrue(fallbackContent.startsWith("Your custom message goes here.\n\nAlert: Sample Alert Type (Sample Severity)\n"));
             assertTrue(fallbackContent.endsWith("--\nYour signature goes here.\n"));
+            assertFalse(fallbackMsg.getSubject().contains("CRITICAL"));
+            assertFalse(fallbackMsg.getSubject().contains("Brute Force"));
+            assertFalse(fallbackContent.contains("CRITICAL"));
+            assertFalse(fallbackContent.contains("Brute Force"));
 
             FormValidation failing = new EmailDispatcher(Executors.newSingleThreadExecutor(), m -> {
                 throw new RuntimeException("SMTP connection refused");

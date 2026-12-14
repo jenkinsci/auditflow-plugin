@@ -321,7 +321,7 @@ public class EmailDispatcher {
     }
 
     public static String buildTestEmailSubject(String identifier) {
-        return formatSubject(identifier, "CRITICAL: Brute Force Login Attempts - example-user (Test Alert)");
+        return formatSubject(identifier, "Sample Severity: Sample Alert Type - Sample Info (Test Alert)");
     }
 
     public static String buildTestEmailBody(String identifier, String signature) {
@@ -345,9 +345,9 @@ public class EmailDispatcher {
         }
 
         String formattedTime = formatTimestamp(System.currentTimeMillis(), config);
-        body.append("Alert: Brute Force Login Attempts (CRITICAL)\n");
+        body.append("Alert: Sample Alert Type (Sample Severity)\n");
         body.append("User: example-user | Time: ").append(formattedTime).append("\n");
-        body.append("Details: 5 failed login attempts detected within 15 minutes from 203.0.113.10 (sample test alert).\n");
+        body.append("Details: This is a sample alert message preview from Jenkins AuditFlow.\n");
         appendAuditLogsLine(body, jenkinsUrl);
 
         if (signature != null && !signature.trim().isEmpty()) {
