@@ -229,7 +229,7 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         if (maskEmailAddresses == null) maskEmailAddresses = false;
         if (maskCreditCards == null) maskCreditCards = true;
         if (enableEmailAlerts == null) enableEmailAlerts = false;
-        if (emailEnvironmentIdentifier == null) emailEnvironmentIdentifier = EmailDispatcher.DEFAULT_EMAIL_SUBJECT_LABEL;
+        emailEnvironmentIdentifier = normalizeEmailSubjectLabel(emailEnvironmentIdentifier);
         if (emailCustomMessage == null) emailCustomMessage = "";
         if (emailSignature == null) emailSignature = EmailDispatcher.DEFAULT_EMAIL_SIGNATURE;
         if (enableCriticalEmailAlerts == null) enableCriticalEmailAlerts = false;
@@ -579,6 +579,8 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
                         || anomalyConfig.has("emailEnvironmentIdentifier")
                         || anomalyConfig.has("emailCustomMessage")
                         || anomalyConfig.has("emailSignature")
+                        || anomalyConfig.has("enableCriticalEmailAlerts")
+                        || anomalyConfig.has("emailAlertFilter")
                         ? anomalyConfig : json);
         if (emailAlertsConfig.has("alertEmailAddresses")) {
             setAlertEmailAddresses(emailAlertsConfig.optString("alertEmailAddresses", alertEmailAddresses));
@@ -963,19 +965,17 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
 
     @DataBoundSetter
     public void setEmailEnvironmentIdentifier(String emailEnvironmentIdentifier) {
-        this.emailEnvironmentIdentifier = emailEnvironmentIdentifier != null ? emailEnvironmentIdentifier.trim() : "";
+        this.emailEnvironmentIdentifier = normalizeEmailSubjectLabel(emailEnvironmentIdentifier);
     }
 
     @DataBoundSetter
     public void setEmailCustomMessage(String emailCustomMessage) {
-        this.emailCustomMessage = emailCustomMessage != null
-                ? emailCustomMessage.replace("\r\n", "\n").replace("\r", "\n").trim()
-                : "";
+        this.emailCustomMessage = normalizeMultilineText(emailCustomMessage);
     }
 
     @DataBoundSetter
     public void setEmailSignature(String emailSignature) {
-        this.emailSignature = emailSignature != null ? emailSignature : "";
+        this.emailSignature = normalizeMultilineText(emailSignature);
     }
 
     @DataBoundSetter
@@ -1143,7 +1143,7 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
 
     public boolean isEnableEmailAlerts() { return enableEmailAlerts; }
     public String getAlertEmailAddresses() { return alertEmailAddresses != null ? alertEmailAddresses : ""; }
-    public String getEmailEnvironmentIdentifier() { return emailEnvironmentIdentifier != null ? emailEnvironmentIdentifier : EmailDispatcher.DEFAULT_EMAIL_SUBJECT_LABEL; }
+    public String getEmailEnvironmentIdentifier() { return normalizeEmailSubjectLabel(emailEnvironmentIdentifier); }
     public String getEmailCustomMessage() { return emailCustomMessage != null ? emailCustomMessage : ""; }
     public String getEmailSignature() { return emailSignature != null ? emailSignature : EmailDispatcher.DEFAULT_EMAIL_SIGNATURE; }
     public boolean isEnableCriticalEmailAlerts() { return enableCriticalEmailAlerts != null && enableCriticalEmailAlerts; }
@@ -1329,6 +1329,18 @@ public class AuditLoggerConfiguration extends GlobalConfiguration {
         int minutes = totalMinutes % 60;
         char sign = totalSeconds >= 0 ? '+' : '-';
         return String.format("UTC%c%02d:%02d", sign, hours, minutes);
+    }
+
+    private static String normalizeEmailSubjectLabel(String value) {
+        if (value == null) {
+            return EmailDispatcher.DEFAULT_EMAIL_SUBJECT_LABEL;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? EmailDispatcher.DEFAULT_EMAIL_SUBJECT_LABEL : trimmed;
+    }
+
+    private static String normalizeMultilineText(String value) {
+        return value != null ? value.replace("\r\n", "\n").replace("\r", "\n").trim() : "";
     }
 
     private static String escapeJsonString(String s) {

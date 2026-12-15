@@ -404,7 +404,13 @@
             if (currentFiltered.length === 0 && !q) {
                 var empty = document.createElement('div');
                 empty.className = 'auditflow-event-picker__empty';
-                empty.textContent = 'No additional events match current scope and ' + (currentMinSev === 'ALL' ? 'all severities' : currentMinSev + '+ severity') + '.';
+                if (isEmailMode) {
+                    empty.textContent = isCriticalEmailEnabled()
+                        ? 'No additional events match email scope (anomalies and CRITICAL direct audit events).'
+                        : 'No additional anomaly alerts available (enable Critical audit events above to include direct audit events).';
+                } else {
+                    empty.textContent = 'No additional events match current scope and ' + (currentMinSev === 'ALL' ? 'all severities' : currentMinSev + '+ severity') + '.';
+                }
                 menu.appendChild(empty);
                 return;
             }

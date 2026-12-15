@@ -605,6 +605,38 @@ class AuditLoggerConfigurationTest {
         assertTrue(details.contains("a****@example.com"));
     }
 
+    @Test
+    void emailNormalizationAndNestedAnomalyJsonFilterFallback(JenkinsRule j) throws Exception {
+        AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
+        assertNotNull(config);
+
+        // Clearing or whitespace-only emailEnvironmentIdentifier restores "AuditFlow" consistently
+        config.setEmailEnvironmentIdentifier("  ");
+        assertEquals("AuditFlow", config.getEmailEnvironmentIdentifier());
+        config.save();
+        AuditLoggerConfiguration reloadedBlankId = new AuditLoggerConfiguration();
+        assertEquals("AuditFlow", reloadedBlankId.getEmailEnvironmentIdentifier());
+
+        // Signature normalizes EOLs and whitespace while keeping blank signatures empty
+        config.setEmailSignature("  Platform SecOps\r\nOn-Call  ");
+        assertEquals("Platform SecOps\nOn-Call", config.getEmailSignature());
+        config.setEmailSignature("  \r\n  ");
+        assertEquals("", config.getEmailSignature());
+
+        // Nested anomalyConfig containing only enableCriticalEmailAlerts and emailAlertFilter is honored
+        JSONObject anomalyBlock = new JSONObject();
+        anomalyBlock.put("enableCriticalEmailAlerts", true);
+        anomalyBlock.put("emailAlertFilter", "SCRIPT_CONSOLE_ACCESS");
+
+        JSONObject rootJson = new JSONObject();
+        rootJson.put("enableAnomalyDetection", anomalyBlock);
+        rootJson.put("enableEmailAlerts", true);
+        assertTrue(config.configure((org.kohsuke.stapler.StaplerRequest2) null, rootJson));
+        assertTrue(config.isEnableEmailAlerts());
+        assertTrue(config.isEnableCriticalEmailAlerts());
+        assertEquals("SCRIPT_CONSOLE_ACCESS", config.getEmailAlertFilter());
+    }
+
     private static JSONObject findOption(JSONArray options, String id) {
         for (int index = 0; index < options.size(); index++) {
             JSONObject option = options.getJSONObject(index);
