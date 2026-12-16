@@ -1,6 +1,8 @@
 package io.jenkins.plugins.auditlogger;
 
 import hudson.Extension;
+import hudson.PluginManager;
+import hudson.PluginWrapper;
 import hudson.model.ManagementLink;
 import hudson.model.User;
 import hudson.security.Permission;
@@ -31,7 +33,8 @@ import java.util.logging.Logger;
 @Extension
 public class AuditLoggerManagementLink extends ManagementLink {
     private static final Logger LOGGER = Logger.getLogger(AuditLoggerManagementLink.class.getName());
-    private static final String DISPLAY_VERSION = "v1.0.0";
+    private static final String PLUGIN_SHORT_NAME = "auditflow";
+    private static final String FALLBACK_VERSION = "v1.0.0";
     private static final int DEFAULT_PAGE_SIZE = 100;
     private static final int MAX_PAGE_SIZE = 5_000;
     private static final int MAX_EXPORT_ROWS = 100_000;
@@ -56,7 +59,21 @@ public class AuditLoggerManagementLink extends ManagementLink {
     }
 
     public String getPluginVersion() {
-        return DISPLAY_VERSION;
+        Jenkins jenkins = Jenkins.getInstanceOrNull();
+        PluginManager pluginManager = jenkins != null ? jenkins.getPluginManager() : null;
+        if (pluginManager != null) {
+            PluginWrapper plugin = pluginManager.getPlugin(PLUGIN_SHORT_NAME);
+            if (plugin == null) {
+                plugin = pluginManager.whichPlugin(AuditLoggerManagementLink.class);
+            }
+            if (plugin != null) {
+                String version = plugin.getVersion();
+                if (version != null && !version.trim().isEmpty()) {
+                    return version.trim();
+                }
+            }
+        }
+        return FALLBACK_VERSION;
     }
 
     @Override
