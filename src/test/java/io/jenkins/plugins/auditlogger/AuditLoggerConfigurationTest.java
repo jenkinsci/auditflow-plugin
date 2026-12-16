@@ -1,5 +1,7 @@
 package io.jenkins.plugins.auditlogger;
 
+import hudson.ExtensionList;
+import hudson.diagnosis.OldDataMonitor;
 import hudson.util.ListBoxModel;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
@@ -22,6 +24,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -449,6 +452,189 @@ class AuditLoggerConfigurationTest {
         j.submit(form2);
         assertTrue(AuditLoggerConfiguration.get().isEnableLogRotation(),
                 "Checking Enable automatic log rotation in UI must persist true");
+    }
+
+    @Test
+    void emailCustomizationDefaultsAndXmlMigrationPreserveBlankSignature(JenkinsRule j) throws Exception {
+        Path xmlPath = j.jenkins.getRootDir().toPath()
+                .resolve("io.jenkins.plugins.auditlogger.AuditLoggerConfiguration.xml");
+
+        // Legacy XML without email customization fields should migrate to defaults
+        Files.writeString(xmlPath,
+                "<?xml version='1.1' encoding='UTF-8'?>\n"
+                        + "<io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n"
+                        + "  <enableEmailAlerts>true</enableEmailAlerts>\n"
+                        + "  <alertEmailAddresses>secops@example.com</alertEmailAddresses>\n"
+                        + "</io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n",
+                StandardCharsets.UTF_8);
+
+        AuditLoggerConfiguration migrated = new AuditLoggerConfiguration();
+        assertEquals("AuditFlow", migrated.getEmailEnvironmentIdentifier());
+        assertEquals("", migrated.getEmailCustomMessage());
+        assertEquals("Thanks,\nJenkins Operations Team", migrated.getEmailSignature());
+        assertFalse(migrated.isEnableCriticalEmailAlerts());
+        assertEquals("", migrated.getEmailAlertFilter());
+
+        // Intentionally clearing signature to "" must persist across reload
+        migrated.setEmailSignature("");
+        migrated.setEmailCustomMessage("Escalate immediately to SecOps on-call.");
+        migrated.setEmailEnvironmentIdentifier("NPROD Jenkins");
+        migrated.setEnableCriticalEmailAlerts(true);
+        migrated.setEmailAlertFilter("BRUTE_FORCE_LOGIN, SCRIPT_CONSOLE_ACCESS");
+        migrated.save();
+
+        AuditLoggerConfiguration reloaded = new AuditLoggerConfiguration();
+        assertEquals("NPROD Jenkins", reloaded.getEmailEnvironmentIdentifier());
+        assertEquals("Escalate immediately to SecOps on-call.", reloaded.getEmailCustomMessage());
+        assertEquals("", reloaded.getEmailSignature());
+        assertTrue(reloaded.isEnableCriticalEmailAlerts());
+        assertEquals("BRUTE_FORCE_LOGIN, SCRIPT_CONSOLE_ACCESS", reloaded.getEmailAlertFilter());
+    }
+
+    @Test
+    void configurePageRendersAndPersistsEmailCustomizationFields(JenkinsRule j) throws Exception {
+        JenkinsRule.WebClient webClient = j.createWebClient();
+        HtmlPage page = webClient.goTo("configure");
+        String html = page.getWebResponse().getContentAsString();
+
+        assertTrue(html.contains("Environment / Controller identifier"));
+        assertTrue(html.contains("Email signature"));
+        assertTrue(html.contains("Enable alerts for Critical audit events"));
+        assertTrue(html.contains("Alert types & categories filter"),
+                "Expected picker title in configure HTML");
+        assertTrue(html.contains("Send Test Email"));
+
+        HtmlForm form = page.getFormByName("config");
+        ((HtmlCheckBoxInput) form.getInputByName("enableEmailAlerts")).setChecked(true);
+        form.getInputByName("alertEmailAddresses").setValue("secops@example.com");
+        form.getInputByName("emailEnvironmentIdentifier").setValue("PROD Jenkins");
+        form.getTextAreaByName("emailCustomMessage").setText("Please investigate promptly.");
+        form.getTextAreaByName("emailSignature").setText("Platform Security Team");
+        ((HtmlCheckBoxInput) form.getInputByName("enableCriticalEmailAlerts")).setChecked(true);
+        form.getInputByName("emailAlertFilter").setValue("ADMIN_PRIVILEGE_CHANGE, SCRIPT_CONSOLE_ACCESS");
+        j.submit(form);
+
+        AuditLoggerConfiguration saved = AuditLoggerConfiguration.get();
+        assertTrue(saved.isEnableEmailAlerts());
+        assertEquals("secops@example.com", saved.getAlertEmailAddresses());
+        assertEquals("PROD Jenkins", saved.getEmailEnvironmentIdentifier());
+        assertEquals("Please investigate promptly.", saved.getEmailCustomMessage());
+        assertEquals("Platform Security Team", saved.getEmailSignature());
+        assertTrue(saved.isEnableCriticalEmailAlerts());
+        assertEquals("ADMIN_PRIVILEGE_CHANGE, SCRIPT_CONSOLE_ACCESS", saved.getEmailAlertFilter());
+    }
+
+    @Test
+    void legacyRemovedXmlFieldsLoadCleanlyWithoutOldDataMonitorErrors(JenkinsRule j) throws Exception {
+        Path xmlPath = j.jenkins.getRootDir().toPath()
+                .resolve("io.jenkins.plugins.auditlogger.AuditLoggerConfiguration.xml");
+
+        Files.writeString(xmlPath,
+                "<?xml version='1.1' encoding='UTF-8'?>\n"
+                        + "<io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n"
+                        + "  <enablePipelineEvents>true</enablePipelineEvents>\n"
+                        + "  <enableApiEvents>false</enableApiEvents>\n"
+                        + "  <anomalyCredentialChanges>true</anomalyCredentialChanges>\n"
+                        + "  <anomalyOffHoursAdmin>true</anomalyOffHoursAdmin>\n"
+                        + "  <enableAlertEngine>true</enableAlertEngine>\n"
+                        + "  <enableMetricsCollection>true</enableMetricsCollection>\n"
+                        + "  <enableComplianceReports>true</enableComplianceReports>\n"
+                        + "  <enableAdvancedIndexing>true</enableAdvancedIndexing>\n"
+                        + "  <enablePdfExport>true</enablePdfExport>\n"
+                        + "  <webhookEndpoints>\n"
+                        + "    <io.jenkins.plugins.auditlogger.WebhookEndpoint>\n"
+                        + "      <name>Legacy Hook</name>\n"
+                        + "      <webhookUrl>https://hooks.example.com/legacy</webhookUrl>\n"
+                        + "      <enabled>true</enabled>\n"
+                        + "      <scope>ALL</scope>\n"
+                        + "      <minSeverity>HIGH</minSeverity>\n"
+                        + "      <notifyAuth>false</notifyAuth>\n"
+                        + "      <notifySecurity>true</notifySecurity>\n"
+                        + "      <notifyAnomalies>false</notifyAnomalies>\n"
+                        + "    </io.jenkins.plugins.auditlogger.WebhookEndpoint>\n"
+                        + "  </webhookEndpoints>\n"
+                        + "</io.jenkins.plugins.auditlogger.AuditLoggerConfiguration>\n",
+                StandardCharsets.UTF_8);
+
+        AuditLoggerConfiguration migrated = new AuditLoggerConfiguration();
+        assertFalse(migrated.isAnyAnomalyRuleEnabled(),
+                "Removed unimplemented anomaly toggles must not falsely activate anomaly rules");
+        assertEquals(1, migrated.getWebhookEndpoints().size(),
+                "Nested WebhookEndpoint with removed notify* tags should deserialize cleanly");
+        assertEquals("Legacy Hook", migrated.getWebhookEndpoints().get(0).getName());
+
+        OldDataMonitor monitor = ExtensionList.lookupSingleton(OldDataMonitor.class);
+        OldDataMonitor.VersionRange range = monitor.getData().get(migrated);
+        assertNull(range, () -> "Removed legacy fields triggered OldDataMonitor: " + monitor.getData());
+    }
+
+    @Test
+    void maskEmailAddressesPreservedAndCreditCardsMaskedWhenMaskTokensDisabled(JenkinsRule j) throws Exception {
+        AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
+        assertNotNull(config);
+
+        config.setMaskTokens(false);
+        config.setMaskCreditCards(true);
+        config.setMaskEmailAddresses(true);
+
+        // Saving UI JSON where maskEmailAddresses is omitted must preserve existing maskEmailAddresses setting
+        JSONObject partialUiJson = new JSONObject();
+        partialUiJson.put("maskTokens", false);
+        partialUiJson.put("maskCreditCards", true);
+        assertTrue(config.configure((org.kohsuke.stapler.StaplerRequest2) null, partialUiJson));
+        assertTrue(config.isMaskEmailAddresses(),
+                "Omitted maskEmailAddresses checkbox in form JSON must not reset existing setting to false");
+        assertFalse(config.isMaskTokens());
+        assertTrue(config.isMaskCreditCards());
+
+        AuditLogEntry entry = new AuditLogEntry(
+                "alice",
+                "SYSTEM_CONFIG_CHANGED",
+                "billing",
+                "password=KeepRawWhenTokensOff card 4111-2222-3333-4444 email alice@example.com");
+        AuditLogStorage.getInstance().addEntry(entry);
+
+        String details = entry.getDetails();
+        assertTrue(details.contains("KeepRawWhenTokensOff"),
+                "Passwords/tokens should remain unmasked when maskTokens is false");
+        assertFalse(details.contains("4111-2222-3333-4444"),
+                "Credit card numbers must still be masked when maskTokens=false and maskCreditCards=true");
+        assertTrue(details.contains("[MASKED CARD]"));
+        assertFalse(details.contains("alice@example.com"),
+                "Email addresses must still be masked when maskTokens=false and maskEmailAddresses=true");
+        assertTrue(details.contains("a****@example.com"));
+    }
+
+    @Test
+    void emailNormalizationAndNestedAnomalyJsonFilterFallback(JenkinsRule j) throws Exception {
+        AuditLoggerConfiguration config = AuditLoggerConfiguration.get();
+        assertNotNull(config);
+
+        // Clearing or whitespace-only emailEnvironmentIdentifier restores "AuditFlow" consistently
+        config.setEmailEnvironmentIdentifier("  ");
+        assertEquals("AuditFlow", config.getEmailEnvironmentIdentifier());
+        config.save();
+        AuditLoggerConfiguration reloadedBlankId = new AuditLoggerConfiguration();
+        assertEquals("AuditFlow", reloadedBlankId.getEmailEnvironmentIdentifier());
+
+        // Signature normalizes EOLs and whitespace while keeping blank signatures empty
+        config.setEmailSignature("  Platform SecOps\r\nOn-Call  ");
+        assertEquals("Platform SecOps\nOn-Call", config.getEmailSignature());
+        config.setEmailSignature("  \r\n  ");
+        assertEquals("", config.getEmailSignature());
+
+        // Nested anomalyConfig containing only enableCriticalEmailAlerts and emailAlertFilter is honored
+        JSONObject anomalyBlock = new JSONObject();
+        anomalyBlock.put("enableCriticalEmailAlerts", true);
+        anomalyBlock.put("emailAlertFilter", "SCRIPT_CONSOLE_ACCESS");
+
+        JSONObject rootJson = new JSONObject();
+        rootJson.put("enableAnomalyDetection", anomalyBlock);
+        rootJson.put("enableEmailAlerts", true);
+        assertTrue(config.configure((org.kohsuke.stapler.StaplerRequest2) null, rootJson));
+        assertTrue(config.isEnableEmailAlerts());
+        assertTrue(config.isEnableCriticalEmailAlerts());
+        assertEquals("SCRIPT_CONSOLE_ACCESS", config.getEmailAlertFilter());
     }
 
     private static JSONObject findOption(JSONArray options, String id) {

@@ -40,6 +40,7 @@ public class AuditLoggerPlugin extends Plugin {
         LOGGER.info("Jenkins Audit Logger Plugin stopping — flushing writes...");
         AuditLogStorage.getInstance().shutdown();
         WebhookDispatcher.getInstance().shutdown();
+        EmailDispatcher.getInstance().shutdown();
         LOGGER.info("Jenkins Audit Logger Plugin stopped");
     }
 

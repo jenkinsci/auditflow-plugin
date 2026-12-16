@@ -383,14 +383,17 @@ class AnomalyDetectorTest {
 
         assertEquals(1, sentEmails.size(), "Email should be sent");
         jakarta.mail.internet.MimeMessage email = sentEmails.get(0);
+        String subject = email.getSubject();
         String content = (String) email.getContent();
-        
-        assertTrue(content.contains("Anomaly Detected in Jenkins AuditFlow"), 
-                "Email should have title");
-        assertTrue(content.contains("Timestamp:"), "Email should include timestamp");
+
+        assertTrue(subject.contains("[AuditFlow] CRITICAL: Suspicious Login Attempts (Brute Force) - emailuser"),
+                "Email subject should reflect the anomaly type and severity, got: " + subject);
+        assertTrue(content.contains("Alert: Suspicious Login Attempts (Brute Force) (CRITICAL)"),
+                "Email should have concise alert header");
+        assertTrue(content.contains("User: emailuser | Time:"), "Email should include user and timestamp");
         assertTrue(content.contains("Details:"), "Email should have details section");
-        assertTrue(content.contains("Review the AuditFlow logs"), 
-                "Email should have investigation prompt");
+        assertTrue(content.contains("Logs:"), "Email should include direct AuditFlow logs URL");
+        assertTrue(content.contains("Thanks,\nJenkins Operations Team"), "Email should include default signature");
     }
 
     @Test
@@ -688,13 +691,6 @@ class AnomalyDetectorTest {
         config.setAnomalySuspiciousAuth(false);
         config.setAnomalyAdminPrivilegeChanges(false);
         config.setAnomalyUserLifecycle(false);
-        config.setAnomalyGlobalConfigChanges(false);
-        config.setAnomalyJobConfigChanges(false);
-        config.setAnomalyOffHoursAdmin(false);
-        config.setAnomalyCredentialChanges(false);
-        config.setAnomalySecurityConfigChanges(false);
-        config.setAnomalyPluginChanges(false);
-        config.setAnomalyBuildFailures(false);
 
         assertEquals(false, config.isAnyAnomalyRuleEnabled(), "Should report no anomaly rule enabled");
 
@@ -733,5 +729,44 @@ class AnomalyDetectorTest {
         detector.dismissAlertsForDisabledRules(config);
 
         assertEquals(0, detector.getAlerts(10, config).size(), "All alerts should be pruned when all rules disabled");
+    }
+
+    @Test
+    void testEmailUsesAccurateSubjectIdentifierSignatureAndAlertFilter(JenkinsRule j) throws Exception {
+        AuditLoggerConfiguration config = new AuditLoggerConfiguration();
+        config.setEnableAnomalyDetection(true);
+        config.setAnomalyAdminPrivilegeChanges(true);
+        config.setAnomalyFailedLogins(true);
+        config.setAnomalyFailedLoginsThreshold(2);
+        config.setAnomalyFailedLoginsWindowMinutes(1);
+        config.setEnableEmailAlerts(true);
+        config.setAlertEmailAddresses("secops@example.com");
+        config.setEmailEnvironmentIdentifier("PROD Jenkins");
+        config.setEmailSignature("Custom SecOps Signature");
+        config.setEmailAlertFilter("ADMIN_PRIVILEGE_CHANGE");
+
+        hudson.tasks.Mailer.descriptor().setAdminAddress("admin@jenkins.local");
+
+        long now = System.currentTimeMillis();
+        // Filtered-out BRUTE_FORCE_LOGIN still records dashboard alert, does not email
+        detector.analyze(new AuditLogEntry("u1", "FAILED_LOGIN", "jenkins", "", now), config);
+        detector.analyze(new AuditLogEntry("u1", "FAILED_LOGIN", "jenkins", "", now + 500), config);
+        assertEquals(1, detector.getAlerts(10, config).size());
+        assertEquals(0, sentEmails.size(), "BRUTE_FORCE_LOGIN should be filtered out by emailAlertFilter");
+
+        // Matching ADMIN_PRIVILEGE_CHANGE triggers email with accurate dynamic subject
+        detector.analyze(new AuditLogEntry("alice", "ADMIN_PRIVILEGE_GRANTED", "ConfigureSecurity", "granted admin", now + 1000), config);
+        assertEquals(1, sentEmails.size());
+
+        jakarta.mail.internet.MimeMessage msg = sentEmails.get(0);
+        String subject = msg.getSubject();
+        assertTrue(subject.contains("[PROD Jenkins] CRITICAL: Admin Privilege / Security Change - alice"),
+                "Unexpected subject: " + subject);
+        assertTrue(!subject.contains("[AuditFlow]"), "Custom label should replace default AuditFlow label");
+        assertTrue(!subject.contains("Suspicious login attempts"), "Hardcoded brute force subject must not be used");
+
+        String body = msg.getContent().toString();
+        assertTrue(body.contains("Alert: Admin Privilege / Security Change (CRITICAL)"));
+        assertTrue(body.contains("--\nCustom SecOps Signature\n"));
     }
 }

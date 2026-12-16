@@ -78,6 +78,8 @@ class AuditLoggerManagementLinkPaginationRegressionTest {
             AuditLoggerManagementLink.buildOnboardingStorageKey("   ", "v1.0.0"));
         assertEquals("auditflow-onboarded-v1.0.1-regression-admin",
             AuditLoggerManagementLink.buildOnboardingStorageKey(" regression-admin ", "v1.0.1"));
+        assertEquals("auditflow-onboarded-98.vf0a_9b_e7d1b_9b_-regression-admin",
+            AuditLoggerManagementLink.buildOnboardingStorageKey(" regression-admin ", "98.vf0a_9b_e7d1b_9b_"));
     }
 
     @Test

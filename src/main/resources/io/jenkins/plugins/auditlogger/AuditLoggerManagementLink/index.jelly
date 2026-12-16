@@ -29,7 +29,7 @@
                 <div class="onboarding-banner jenkins-hidden" id="onboardingBanner">
                     <h2>✨ What’s New in AuditFlow</h2>
                     <p>
-                        Microsoft Teams and Power Automate webhooks now use native Adaptive Cards. Restored dashboard display controls allow administrators to customize metrics counters and high-risk event panels.
+                        Customizable non-blocking email alerts are now available—configure your environment subject label, optional message, signature, CRITICAL event filters, and test emails in System Configuration. Log rotation now supports daily rollover with size-based splitting, auto-splitting of oversized logs, and data masking fixes.
                     </p>
                     <button type="button" class="jenkins-button onboarding-banner__dismiss" id="dismissOnboardingButton">Got it</button>
                 </div>
