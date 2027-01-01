@@ -316,7 +316,15 @@ public class WebhookEndpoint extends AbstractDescribableImpl<WebhookEndpoint> im
             return "Webhook Destination Endpoint";
         }
 
+        private static void checkAdminPermission() {
+            Jenkins jenkins = Jenkins.getInstanceOrNull();
+            if (jenkins != null) {
+                jenkins.checkPermission(Jenkins.ADMINISTER);
+            }
+        }
+
         public ListBoxModel doFillScopeItems() {
+            checkAdminPermission();
             ListBoxModel items = new ListBoxModel();
             items.add("All Alerts (Anomalies & Direct Audit Logs)", SCOPE_ALL);
             items.add("Anomaly Alerts Only", SCOPE_ANOMALIES);
@@ -325,6 +333,7 @@ public class WebhookEndpoint extends AbstractDescribableImpl<WebhookEndpoint> im
         }
 
         public ListBoxModel doFillMinSeverityItems() {
+            checkAdminPermission();
             ListBoxModel items = new ListBoxModel();
             items.add("CRITICAL Only", "CRITICAL");
             items.add("HIGH and Above", "HIGH");
@@ -338,10 +347,7 @@ public class WebhookEndpoint extends AbstractDescribableImpl<WebhookEndpoint> im
         public FormValidation doCheckName(
                 @QueryParameter("value") String value,
                 @QueryParameter("name") String name) {
-            Jenkins jenkins = Jenkins.getInstanceOrNull();
-            if (jenkins != null) {
-                jenkins.checkPermission(Jenkins.ADMINISTER);
-            }
+            checkAdminPermission();
             String target = (value != null && !value.trim().isEmpty()) ? value : name;
             if (target == null || target.trim().isEmpty()) {
                 return FormValidation.error("Endpoint name cannot be empty.");
@@ -353,10 +359,7 @@ public class WebhookEndpoint extends AbstractDescribableImpl<WebhookEndpoint> im
         public FormValidation doCheckWebhookUrl(
                 @QueryParameter("value") String value,
                 @QueryParameter("webhookUrl") String webhookUrl) {
-            Jenkins jenkins = Jenkins.getInstanceOrNull();
-            if (jenkins != null) {
-                jenkins.checkPermission(Jenkins.ADMINISTER);
-            }
+            checkAdminPermission();
             String raw = (value != null && !value.trim().isEmpty()) ? value : webhookUrl;
             if (raw == null || raw.trim().isEmpty()) {
                 return FormValidation.error("Webhook URL cannot be empty.");
@@ -379,10 +382,7 @@ public class WebhookEndpoint extends AbstractDescribableImpl<WebhookEndpoint> im
 
         @POST
         public FormValidation doTestEndpoint(@QueryParameter("webhookUrl") Secret webhookUrl) {
-            Jenkins jenkins = Jenkins.getInstanceOrNull();
-            if (jenkins != null) {
-                jenkins.checkPermission(Jenkins.ADMINISTER);
-            }
+            checkAdminPermission();
             if (webhookUrl == null || webhookUrl.getPlainText().trim().isEmpty()) {
                 return FormValidation.error("Webhook URL is empty. Please enter a valid URL to test.");
             }

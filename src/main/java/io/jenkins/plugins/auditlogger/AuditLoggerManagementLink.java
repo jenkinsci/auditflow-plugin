@@ -10,6 +10,7 @@ import jenkins.model.Jenkins;
 import org.kohsuke.stapler.StaplerRequest2;
 import org.kohsuke.stapler.StaplerResponse2;
 import org.kohsuke.stapler.verb.GET;
+import org.kohsuke.stapler.verb.POST;
 
 import java.io.IOException;
 import java.time.LocalDate;
@@ -1012,6 +1013,7 @@ public class AuditLoggerManagementLink extends ManagementLink {
         }
     }
 
+    @POST
     public void doDismissAlert(StaplerRequest2 req, StaplerResponse2 res) throws IOException {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
         String alertId = req.getParameter("alertId");

@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.kohsuke.stapler.StaplerRequest2;
 import org.kohsuke.stapler.StaplerResponse2;
 import org.kohsuke.stapler.verb.GET;
+import org.kohsuke.stapler.verb.POST;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +36,9 @@ class AuditStaplerSurfaceRegressionTest {
         assertTrue(AuditLoggerManagementLink.class
                 .getMethod("doAlerts", StaplerRequest2.class, StaplerResponse2.class)
                 .isAnnotationPresent(GET.class));
+        assertTrue(AuditLoggerManagementLink.class
+                .getMethod("doDismissAlert", StaplerRequest2.class, StaplerResponse2.class)
+                .isAnnotationPresent(POST.class));
     }
 
     @Test

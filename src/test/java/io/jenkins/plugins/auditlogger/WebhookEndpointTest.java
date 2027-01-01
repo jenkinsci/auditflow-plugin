@@ -3,8 +3,11 @@ package io.jenkins.plugins.auditlogger;
 import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import hudson.util.Secret;
+import jenkins.model.Jenkins;
+import org.htmlunit.FailingHttpStatusCodeException;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -238,5 +241,28 @@ class WebhookEndpointTest {
         assertTrue(ep.matches("AUDIT_LOG", "HIGH", "USER_DELETED"));
         assertTrue(ep.matches("AUDIT_LOG", "HIGH", "CLI_EXECUTION"));
         assertTrue(ep.matches("AUDIT_LOG", "HIGH", "[CLI] CLI_EXECUTION"));
+    }
+
+    @Test
+    void testDescriptorFillEndpointsRequireAdministerPermission(JenkinsRule j) throws Exception {
+        j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+        j.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+                .grant(Jenkins.ADMINISTER).everywhere().to("admin")
+                .grant(Jenkins.READ).everywhere().to("viewer"));
+
+        JenkinsRule.WebClient viewerClient = j.createWebClient().login("viewer", "viewer");
+        FailingHttpStatusCodeException scopeEx = assertThrows(
+                FailingHttpStatusCodeException.class,
+                () -> viewerClient.goTo("descriptorByName/io.jenkins.plugins.auditlogger.WebhookEndpoint/fillScopeItems", "application/json"));
+        assertEquals(403, scopeEx.getStatusCode());
+
+        FailingHttpStatusCodeException sevEx = assertThrows(
+                FailingHttpStatusCodeException.class,
+                () -> viewerClient.goTo("descriptorByName/io.jenkins.plugins.auditlogger.WebhookEndpoint/fillMinSeverityItems", "application/json"));
+        assertEquals(403, sevEx.getStatusCode());
+
+        JenkinsRule.WebClient adminClient = j.createWebClient().login("admin", "admin");
+        assertEquals(200, adminClient.goTo("descriptorByName/io.jenkins.plugins.auditlogger.WebhookEndpoint/fillScopeItems", "application/json").getWebResponse().getStatusCode());
+        assertEquals(200, adminClient.goTo("descriptorByName/io.jenkins.plugins.auditlogger.WebhookEndpoint/fillMinSeverityItems", "application/json").getWebResponse().getStatusCode());
     }
 }

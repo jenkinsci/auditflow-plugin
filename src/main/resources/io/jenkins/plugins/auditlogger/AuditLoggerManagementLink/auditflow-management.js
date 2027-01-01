@@ -380,7 +380,7 @@
             row.innerHTML = ''
                 + '<td class="timestamp-cell">' + esc(entry.readable || '') + '</td>'
                 + '<td><strong>' + esc(entry.user || '') + '</strong></td>'
-                + '<td><span class="badge ' + severityClass + '" title="Severity: ' + esc(entry.severity || 'INFO') + '">' + esc(formatAction(entry.action)) + '</span></td>'
+                + '<td><span class="badge ' + severityClass + '" title="Severity: ' + escAttr(entry.severity || 'INFO') + '">' + esc(formatAction(entry.action)) + '</span></td>'
                 + '<td class="target-cell">' + esc(entry.target || '') + '</td>'
                 + '<td class="detail-cell" title="' + escAttr(entry.details || '') + '">' + esc(entry.details || '') + '</td>'
                 + '<td class="ip-cell">' + esc(entry.sourceIp || '-') + '</td>'
@@ -710,14 +710,36 @@
         }
     }
 
+    function buildPostHeaders(baseHeaders) {
+        var headers = baseHeaders ? Object.assign({}, baseHeaders) : {};
+        if (typeof crumb !== 'undefined' && crumb && typeof crumb.wrap === 'function') {
+            return crumb.wrap(headers);
+        }
+        return headers;
+    }
+
+    function dismissAlertOnServer(alertId) {
+        return fetch('dismissAlert', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: buildPostHeaders({
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+            }),
+            body: 'alertId=' + encodeURIComponent(alertId)
+        });
+    }
+
     function dismissSingleAnomaly(alertId) {
         if (!alertId) return;
 
         saveDismissedAlertIds([alertId]);
 
         // Tell server to dismiss specific alert
-        fetch('dismissAlert?alertId=' + encodeURIComponent(alertId))
-            .then(function() {
+        dismissAlertOnServer(alertId)
+            .then(function(response) {
+                if (!response.ok) {
+                    throw new Error('Dismiss request failed with status ' + response.status);
+                }
                 loadLogs(false);
             })
             .catch(function() {});
@@ -753,8 +775,11 @@
         saveDismissedAlertIds(idsToDismiss);
 
         // Tell server to dismiss all
-        fetch('dismissAlert?alertId=ALL')
-            .then(function() {
+        dismissAlertOnServer('ALL')
+            .then(function(response) {
+                if (!response.ok) {
+                    throw new Error('Dismiss request failed with status ' + response.status);
+                }
                 loadLogs(false);
             })
             .catch(function() {});

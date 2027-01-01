@@ -1,8 +1,10 @@
 package io.jenkins.plugins.auditlogger;
 
+import org.htmlunit.FailingHttpStatusCodeException;
 import org.htmlunit.HttpMethod;
 import org.htmlunit.Page;
 import org.htmlunit.WebRequest;
+import org.htmlunit.util.NameValuePair;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
@@ -10,11 +12,14 @@ import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import jenkins.model.Jenkins;
+import java.net.URL;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @WithJenkins
@@ -41,7 +46,7 @@ class AuditLoggerManagementLinkDismissAlertTest {
 
         long startTs = System.currentTimeMillis();
         JenkinsRule.WebClient webClient = j.createWebClient().login("secadmin", "secadmin");
-        Page page = webClient.goTo("manage/auditflow-logs/dismissAlert?alertId=" + alert.alertId, "application/json");
+        Page page = postDismissAlert(webClient, "alertId=" + alert.alertId);
 
         assertEquals(200, page.getWebResponse().getStatusCode());
         assertTrue(page.getWebResponse().getContentAsString().contains("\"success\":true"));
@@ -92,7 +97,7 @@ class AuditLoggerManagementLinkDismissAlertTest {
 
         long startTs = System.currentTimeMillis();
         JenkinsRule.WebClient webClient = j.createWebClient().login("chiefadmin", "chiefadmin");
-        Page page = webClient.goTo("manage/auditflow-logs/dismissAlert?alertId=ALL", "application/json");
+        Page page = postDismissAlert(webClient, "alertId=ALL");
 
         assertEquals(200, page.getWebResponse().getStatusCode());
         assertTrue(page.getWebResponse().getContentAsString().contains("\"success\":true"));
@@ -130,7 +135,7 @@ class AuditLoggerManagementLinkDismissAlertTest {
 
         long startTs = System.currentTimeMillis();
         JenkinsRule.WebClient webClient = j.createWebClient().login("admin", "admin");
-        Page page = webClient.goTo("manage/auditflow-logs/dismissAlert?alertId=ALL", "application/json");
+        Page page = postDismissAlert(webClient, "alertId=ALL");
 
         assertEquals(200, page.getWebResponse().getStatusCode());
 
@@ -165,11 +170,86 @@ class AuditLoggerManagementLinkDismissAlertTest {
         detector.addAlert(alert);
 
         JenkinsRule.WebClient webClient = j.createWebClient().login("postadmin", "postadmin");
-        WebRequest postReq = new WebRequest(webClient.createCrumbedUrl("manage/auditflow-logs/dismissAlert?id=" + alert.alertId), HttpMethod.POST);
+        Page page = postDismissAlert(webClient, "id=" + alert.alertId);
+
+        assertEquals(200, page.getWebResponse().getStatusCode());
+        assertTrue(page.getWebResponse().getContentAsString().contains("\"success\":true"));
+        assertFalse(detector.getAlerts(10).stream().anyMatch(a -> a.alertId.equals(alert.alertId)));
+    }
+
+    @Test
+    void testPostFormBodyWithCrumbDismissesAlert(JenkinsRule j) throws Exception {
+        j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+        j.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+                .grant(Jenkins.ADMINISTER).everywhere().to("formadmin"));
+
+        enableFailedLoginAnomalyRule();
+        AnomalyDetector detector = AuditLogStorage.getInstance().getAnomalyDetector();
+        AnomalyDetector.AnomalyAlert alert = new AnomalyDetector.AnomalyAlert(
+                AnomalyDetector.AnomalyType.BRUTE_FORCE_LOGIN,
+                "formattacker",
+                "Brute force attempt",
+                "CRITICAL");
+        detector.addAlert(alert);
+        assertTrue(detector.getAlerts(10).stream().anyMatch(a -> a.alertId.equals(alert.alertId)));
+
+        JenkinsRule.WebClient webClient = j.createWebClient().login("formadmin", "formadmin");
+        WebRequest postReq = new WebRequest(webClient.createCrumbedUrl("manage/auditflow-logs/dismissAlert"), HttpMethod.POST);
+        postReq.setRequestParameters(Collections.singletonList(new NameValuePair("alertId", alert.alertId)));
         Page page = webClient.getPage(postReq);
 
         assertEquals(200, page.getWebResponse().getStatusCode());
         assertTrue(page.getWebResponse().getContentAsString().contains("\"success\":true"));
         assertFalse(detector.getAlerts(10).stream().anyMatch(a -> a.alertId.equals(alert.alertId)));
+    }
+
+    @Test
+    void testGetAndUncrumbedPostDismissAlertAreRejected(JenkinsRule j) throws Exception {
+        j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+        j.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+                .grant(Jenkins.ADMINISTER).everywhere().to("secadmin"));
+
+        enableFailedLoginAnomalyRule();
+        AnomalyDetector detector = AuditLogStorage.getInstance().getAnomalyDetector();
+        AnomalyDetector.AnomalyAlert alert = new AnomalyDetector.AnomalyAlert(
+                AnomalyDetector.AnomalyType.BRUTE_FORCE_LOGIN,
+                "csrfvictim",
+                "Brute force attempt",
+                "CRITICAL");
+        detector.addAlert(alert);
+        assertTrue(detector.getAlerts(10).stream().anyMatch(a -> a.alertId.equals(alert.alertId)));
+
+        JenkinsRule.WebClient webClient = j.createWebClient().login("secadmin", "secadmin");
+
+        FailingHttpStatusCodeException getEx = assertThrows(
+                FailingHttpStatusCodeException.class,
+                () -> webClient.goTo("manage/auditflow-logs/dismissAlert?alertId=ALL", "application/json"));
+        assertEquals(404, getEx.getStatusCode(), "GET dismissal must be rejected by @POST");
+
+        WebRequest uncrumbedPost = new WebRequest(
+                new URL(j.getURL(), "manage/auditflow-logs/dismissAlert?alertId=ALL"),
+                HttpMethod.POST);
+        FailingHttpStatusCodeException csrfEx = assertThrows(
+                FailingHttpStatusCodeException.class,
+                () -> webClient.getPage(uncrumbedPost));
+        assertEquals(403, csrfEx.getStatusCode(), "POST without CSRF crumb must be rejected");
+
+        assertTrue(detector.getAlerts(10).stream().anyMatch(a -> a.alertId.equals(alert.alertId)),
+                "Rejected requests must leave active anomaly alert intact");
+    }
+
+    private static void enableFailedLoginAnomalyRule() {
+        AuditLoggerConfiguration cfg = AuditLoggerConfiguration.get();
+        if (cfg != null) {
+            cfg.setEnableAnomalyDetection(true);
+            cfg.setAnomalyFailedLogins(true);
+        }
+    }
+
+    private static Page postDismissAlert(JenkinsRule.WebClient webClient, String query) throws Exception {
+        WebRequest postReq = new WebRequest(
+                webClient.createCrumbedUrl("manage/auditflow-logs/dismissAlert?" + query),
+                HttpMethod.POST);
+        return webClient.getPage(postReq);
     }
 }
